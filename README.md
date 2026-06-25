@@ -1,0 +1,107 @@
+# LWhis Dictation
+
+Local macOS menu-bar dictation for Apple Silicon.
+
+Hold the right `Command` key, speak, release the key, and LWhis pastes the transcribed text into the active text field. Speech recognition runs locally with MLX Whisper. This repository also owns the local loopback ASR server used by the companion Live Transcriber repository.
+
+## What Is In This Repository
+
+- Dictation menu-bar app: `app_dictation.py`, `dictation_app.py`
+- Local ASR contract and server: `asr.py`, `asr_server.py`, `asr_client.py`
+- Native macOS launcher source: `tools/lwhis_launcher.c`
+- App build script: `tools/build_macos_app.sh`
+- Source app assets: `assets/appicon/`, `packaging/macos/`
+- Tests: `tests/`
+
+Live Transcriber work lives in the sibling repository `../lwhis-live`.
+
+## Requirements
+
+- macOS on Apple Silicon
+- Python 3.12
+- Xcode Command Line Tools for `clang` and `codesign`
+- Microphone permission
+- Accessibility permission for paste automation
+
+## Quickstart
+
+```bash
+git clone <repo-url> lwhis
+cd lwhis
+scripts/setup_local_app.sh
+```
+
+After launch, grant Microphone permission when macOS asks. If text is not pasted into the active app, grant Accessibility permission to LWhis Dictation in System Settings and restart the app.
+
+The repository is distributed source-first: friends clone it, run the setup
+scripts, and build their own local app bundle. A DMG or installer is intentionally
+deferred until the source-first flow proves too manual.
+
+## Usage
+
+1. Put the text cursor where you want text inserted.
+2. Hold the right `Command` key for about 0.3 seconds.
+3. Speak.
+4. Release the key.
+5. The transcript is pasted into the active field.
+
+During dictation, LWhis can duck or mute system audio. This is configurable from the menu.
+
+## Local Data
+
+Normal runtime data is stored under:
+
+```text
+~/Library/Application Support/LWhis Dictation/
+```
+
+Debug dictation captures are off by default. If explicitly enabled from the menu, they are stored under:
+
+```text
+~/Library/Caches/LWhis Dictation/Debug Dictations/
+```
+
+No cloud ASR service is used by this app.
+
+## Build
+
+```bash
+scripts/build_app.sh
+```
+
+The generated bundle is `LWhis Dictation.app` and is intentionally ignored by git.
+
+For a full local setup pass, use:
+
+```bash
+scripts/setup_local_app.sh
+```
+
+## Test
+
+```bash
+scripts/run_tests.sh
+```
+
+## Public Audit
+
+```bash
+scripts/audit_public_repo.sh
+```
+
+The audit checks for generated bundles, local runtime files, private paths, token-like strings, and non-English tracked text.
+
+## Documentation
+
+- [Setup](docs/SETUP.md)
+- [Agent-assisted setup](docs/AGENT_SETUP.md)
+- [Development](docs/DEVELOPMENT.md)
+- [Privacy](docs/PRIVACY.md)
+- [Troubleshooting](docs/TROUBLESHOOTING.md)
+- [ASR server](docs/ASR_SERVER.md)
+- [Roadmap](docs/ROADMAP.md)
+- [Personal use notice](LICENSE.md)
+
+## Companion Live Transcriber
+
+The companion Live Transcriber app lives in `../lwhis-live`. It consumes the ASR server owned by this repository through the shared loopback ASR contract.

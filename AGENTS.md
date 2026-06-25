@@ -1,0 +1,50 @@
+# Agent Instructions
+
+## Product Boundary
+
+This repository is the Dictation app plus the local ASR server.
+
+Do not edit the sibling `../lwhis-live` repository unless the user explicitly asks for a cross-repo task.
+
+## Shared ASR Contract
+
+These files are shared-contract files, not product-private files:
+
+- `asr.py`
+- `asr_client.py`
+- `asr_models.py`
+- `asr_server_process.py`
+- `asr_transport.py`
+- `live_decode.py`
+- `live_models.py`
+- `whisper_backend.py`
+
+`asr_server.py` and `asr_scheduler.py` are owned by this repository.
+
+If a task changes the ASR request/response shape, model catalog, decode behavior, backend capability metadata, server URL behavior, or fallback behavior, update both repositories in the same coordinated task and run both test suites.
+
+## Vendored Shared Utilities
+
+Some small utility files are copied into both repositories. If you change one of these files, run:
+
+```bash
+venv/bin/python tools/check_shared_drift.py
+```
+
+If the changed behavior should stay shared, sync the sibling copy in the same task. If the divergence is intentional, document it in the commit message.
+
+## Documentation Language
+
+Keep repository documentation, setup instructions, comments, test fixtures, and user-facing strings in English. Do not add Cyrillic text to tracked files.
+
+## Verification
+
+For local Dictation changes, run focused tests in this repository.
+
+For ASR contract or vendored shared utility changes, run:
+
+```bash
+./venv/bin/python -m unittest discover
+../lwhis-live/venv/bin/python -m unittest discover
+./venv/bin/python tools/check_shared_drift.py
+```

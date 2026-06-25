@@ -1,0 +1,644 @@
+#!/usr/bin/env python3
+"""LWhis Dictation app shell."""
+
+import json
+import os
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+import rumps
+import sounddevice as sd
+
+import asr
+import whisper_backend
+from app_locks import AppLockError, acquire_lock_files
+from app_mode import APP_MODE_DICTATION, app_mode_config, status_title_for_app_mode
+from app_paths import dictation_logs_dir, dictation_runtime_dir, dictation_settings_dir
+from app_settings import load_app_settings, save_app_settings
+from asr_models import MODELS
+from asr_prompt import build_initial_prompt, normalize_glossary
+from asr_result_filter import is_silent_audio, should_keep_result
+from audio_capture import downmix_to_mono, is_blackhole_device_name, preferred_input_channels
+from audio_duck import (
+    AUDIO_MODE_LABELS,
+    AUDIO_MODES,
+    DEFAULT_AUDIO_MODE,
+    AudioDucker,
+)
+from audio_feedback import (
+    AUDIO_CUE_DICTATION_END,
+    AUDIO_CUE_DICTATION_START,
+    play_audio_cue,
+)
+from dictation_capture import abort_stream_best_effort, append_chunk_after_capture_ready
+from dictation_debug import (
+    DICTATION_DEBUG_SETTINGS_KEY,
+    DICTATION_DEBUG_USER_SET_SETTINGS_KEY,
+    DictationDebugStore,
+    default_dictation_debug_root,
+    dictation_audio_quality_metrics,
+    dictation_debug_enabled_from_settings,
+    json_safe,
+)
+from dictation_feedback import DictationFeedback
+from dictation_quality import (
+    DICTATION_MODEL_KEY,
+    dictation_decode_label,
+    dictation_transcribe_kwargs,
+    dictation_transcribe_request,
+)
+from input_devices import (
+    default_dictation_input_index,
+    input_device_name,
+    normalize_input_index,
+)
+from keyboard_state import (
+    COMMAND_KEY_CODES,
+    any_key_is_pressed,
+    should_continue_dictation_recording,
+)
+from pasteboard import (
+    accessibility_permission_alert,
+    open_accessibility_settings,
+    paste_text,
+    request_accessibility_permission,
+)
+
+
+os.environ["HF_HUB_OFFLINE"] = "0"
+
+HF_TOKEN = os.environ.get("HF_TOKEN")
+if HF_TOKEN:
+    import huggingface_hub as _hf
+    _hf.login(token=HF_TOKEN, add_to_git_credential=False)
+
+APP_DIR = Path(__file__).parent
+APP_SETTINGS_DIR = dictation_settings_dir()
+APP_LOG_DIR = dictation_logs_dir()
+APP_RUNTIME_DIR = dictation_runtime_dir()
+LOG_FILE = APP_LOG_DIR / "lwhis.log"
+AUDIO_STATE_FILE = APP_RUNTIME_DIR / "audio_duck_state.json"
+
+SAMPLE_RATE = 16000
+HOLD_THRESHOLD = 0.3
+DICTATION_RECORDING_MAX_SECONDS = 180.0
+DICTATION_KEY_STATE_GRACE_SECONDS = 0.75
+DICTATION_KEY_RELEASE_CONFIRM_SECONDS = 0.2
+
+
+class LWhisDictation(rumps.App):
+    def __init__(self, *, mode=APP_MODE_DICTATION):
+        self._ensure_app_storage_dirs()
+        self._app_mode = app_mode_config(mode, app_dir=APP_RUNTIME_DIR)
+        self._settings = self._load_settings()
+        devices = self._query_devices()
+        self._dictation_input_index = self._initial_dictation_input_index(devices, self._settings)
+        self._audio_mode = self._initial_audio_mode(self._settings)
+        self._dictation_debug_capture = dictation_debug_enabled_from_settings(self._settings)
+        self._dictation_debug_store = DictationDebugStore()
+        self._prompt_glossary_terms = normalize_glossary(
+            ",".join(self._settings.get("prompt_glossary_terms", []) or [])
+        )
+
+        self._recording = False
+        self._dictation_thread = None
+        self._dictation_recording_started_at = None
+        self._dictation_physical_key_seen_down = False
+        self._dictation_physical_key_up_since = None
+        self._processing = False
+        self._frames = []
+        self._pending_state = "starting"
+        self._current_state = None
+        self._dictation_model_loaded = threading.Event()
+        self._cmd_down_time = None
+        self._hold_timer = None
+        self._audio_ducker = AudioDucker(
+            state_path=AUDIO_STATE_FILE,
+            log=self._log,
+        )
+        self._dictation_feedback = DictationFeedback(log=self._log)
+
+        super().__init__(
+            self._app_mode.app_name,
+            title="◌",
+            icon=None,
+            menu=self._make_menu_items(),
+            quit_button=None,
+        )
+
+        self._acquire_lock()
+        self._save_settings()
+        self._restore_pending_audio_duck()
+        self._setup_state_timer()
+        self._setup_key_monitor()
+        self._setup_paste_permission()
+        threading.Thread(target=self._warm_up, daemon=True).start()
+
+    def _ensure_app_storage_dirs(self):
+        for folder in (APP_SETTINGS_DIR, APP_LOG_DIR, APP_RUNTIME_DIR):
+            folder.mkdir(parents=True, exist_ok=True)
+
+    def _query_devices(self):
+        try:
+            return sd.query_devices()
+        except Exception:
+            return []
+
+    def _initial_dictation_input_index(self, devices, settings):
+        if "dictation_input_index" in settings:
+            return normalize_input_index(devices, settings.get("dictation_input_index"))
+        return default_dictation_input_index(devices, settings.get("mic_index"))
+
+    def _initial_audio_mode(self, settings):
+        mode = settings.get("audio_mode", DEFAULT_AUDIO_MODE)
+        if mode not in AUDIO_MODES:
+            return DEFAULT_AUDIO_MODE
+        return mode
+
+    def _input_name(self, index):
+        return input_device_name(self._query_devices(), index)
+
+    def _dictation_input_name(self):
+        return self._input_name(self._dictation_input_index)
+
+    def _dictation_input_is_blackhole(self):
+        return is_blackhole_device_name(self._dictation_input_name())
+
+    def _restore_pending_audio_duck(self):
+        if self._audio_ducker.restore_pending_state():
+            self._log("[audio] restored pending recording volume")
+
+    def _begin_audio_duck(self):
+        self._audio_ducker.begin(self._audio_mode)
+
+    def _restore_audio_duck(self):
+        self._audio_ducker.restore()
+
+    def _setup_paste_permission(self):
+        if request_accessibility_permission(prompt=True):
+            return
+        self._log("[permissions] accessibility permission is missing")
+        alert = accessibility_permission_alert(trusted=False, settings_opened=False)
+        try:
+            rumps.notification(
+                self._app_mode.app_name,
+                alert["title"],
+                alert["message"],
+            )
+        except Exception:
+            pass
+
+    def _on_paste_permission(self, _):
+        trusted = False
+        try:
+            trusted = request_accessibility_permission(prompt=True, open_settings=False)
+        except Exception as exc:
+            self._log(f"[permissions] accessibility prompt failed: {exc}")
+        opened = False
+        try:
+            opened = open_accessibility_settings()
+        except Exception as exc:
+            self._log(f"[permissions] accessibility settings open failed: {exc}")
+        self._log(
+            "[permissions] accessibility requested "
+            f"trusted={bool(trusted)} settings_opened={bool(opened)}"
+        )
+        alert = accessibility_permission_alert(
+            trusted=bool(trusted),
+            settings_opened=bool(opened),
+        )
+        try:
+            rumps.alert(alert["title"], alert["message"], ok=alert["ok"])
+        except Exception:
+            pass
+
+    def _acquire_lock(self):
+        try:
+            self._app_locks = acquire_lock_files(self._app_mode.lock_files)
+        except AppLockError:
+            rumps.alert("LWhis is already running.")
+            raise SystemExit(1)
+
+    def _load_settings(self):
+        return load_app_settings(APP_SETTINGS_DIR, legacy_root=APP_DIR)
+
+    def _save_settings(self):
+        try:
+            payload = dict(self._settings)
+            payload["dictation_input_index"] = self._dictation_input_index
+            payload["audio_mode"] = self._audio_mode
+            payload[DICTATION_DEBUG_SETTINGS_KEY] = self._dictation_debug_capture
+            if self._settings.get(DICTATION_DEBUG_USER_SET_SETTINGS_KEY):
+                payload[DICTATION_DEBUG_USER_SET_SETTINGS_KEY] = True
+            payload["prompt_glossary_terms"] = list(self._prompt_glossary_terms)
+            self._settings = payload
+            save_app_settings(APP_SETTINGS_DIR, payload)
+        except Exception:
+            pass
+
+    def _make_menu_items(self):
+        devices = self._query_devices()
+        input_devices = [(i, dev) for i, dev in enumerate(devices) if dev.get("max_input_channels", 0) > 0]
+
+        items = [
+            rumps.MenuItem(f"Dictation: {self._dictation_input_name()}"),
+            rumps.MenuItem(f"Model: {DICTATION_MODEL_KEY}"),
+            None,
+            self._make_dictation_menu(input_devices),
+            None,
+            rumps.MenuItem("Accessibility Permission", callback=self._on_paste_permission),
+            rumps.MenuItem("Quit", callback=lambda _: rumps.quit_application()),
+        ]
+        return items
+
+    def _make_submenu(self, title, children):
+        menu = rumps.MenuItem(title)
+        for child in children:
+            if child is None:
+                menu.add(rumps.separator)
+            else:
+                menu.add(child)
+        return menu
+
+    def _make_input_submenu(self, title, input_devices, selected_index, callback):
+        children = []
+        default_label = ("✓ " if selected_index is None else "  ") + "Default"
+        default_item = rumps.MenuItem(default_label, callback=callback)
+        default_item._lw_input_index = None
+        children.append(default_item)
+        for i, dev in input_devices:
+            label = ("✓ " if i == selected_index else "  ") + dev.get("name", f"Input {i}")
+            item = rumps.MenuItem(label, callback=callback)
+            item._lw_input_index = i
+            children.append(item)
+        return self._make_submenu(title, children)
+
+    def _make_dictation_menu(self, input_devices):
+        audio_items = []
+        for mode in AUDIO_MODES:
+            label = ("✓ " if mode == self._audio_mode else "  ") + AUDIO_MODE_LABELS[mode]
+            item = rumps.MenuItem(label, callback=self._on_audio_mode_select)
+            item._lw_audio_mode = mode
+            audio_items.append(item)
+        debug_label = ("✓ " if self._dictation_debug_capture else "  ") + "Save Debug Dictations"
+        return self._make_submenu("Dictation", [
+            self._make_input_submenu("Input", input_devices, self._dictation_input_index, self._on_dictation_input_select),
+            self._make_submenu("Audio During Dictation", audio_items),
+            rumps.MenuItem(debug_label, callback=self._on_dictation_debug_toggle),
+            rumps.MenuItem("Reveal Debug Folder", callback=self._on_dictation_debug_reveal),
+        ])
+
+    def _refresh_menu(self):
+        self.menu.clear()
+        for item in self._make_menu_items():
+            if item is None:
+                self.menu.add(rumps.separator)
+            else:
+                self.menu.add(item)
+
+    def _on_dictation_input_select(self, sender):
+        self._dictation_input_index = sender._lw_input_index
+        self._save_settings()
+        self._refresh_menu()
+
+    def _on_dictation_debug_toggle(self, _):
+        self._dictation_debug_capture = not self._dictation_debug_capture
+        self._settings[DICTATION_DEBUG_USER_SET_SETTINGS_KEY] = True
+        self._save_settings()
+        self._refresh_menu()
+
+    def _on_dictation_debug_reveal(self, _):
+        folder = default_dictation_debug_root()
+        folder.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["open", str(folder)], check=False)
+
+    def _on_audio_mode_select(self, sender):
+        self._audio_mode = sender._lw_audio_mode
+        self._save_settings()
+        self._refresh_menu()
+
+    def _setup_state_timer(self):
+        rumps.Timer(self._poll_state, 0.1).start()
+
+    def _poll_state(self, _):
+        state = self._pending_state
+        if state != self._current_state:
+            self._current_state = state
+            self.title = status_title_for_app_mode(self._app_mode.mode, state)
+
+    def _setup_key_monitor(self):
+        from AppKit import NSEvent
+        NSFlagsChangedMask = 1 << 12
+        RIGHT_CMD = 54
+        CMD_MASK = 1 << 20
+
+        def handler(event):
+            if event.keyCode() != RIGHT_CMD:
+                return
+            cmd_held = bool(event.modifierFlags() & CMD_MASK)
+            if cmd_held and self._cmd_down_time is None:
+                self._cmd_down_time = time.time()
+                self._hold_timer = threading.Timer(HOLD_THRESHOLD, self._maybe_start)
+                self._hold_timer.start()
+            elif not cmd_held and self._cmd_down_time is not None:
+                self._cmd_down_time = None
+                if self._hold_timer:
+                    self._hold_timer.cancel()
+                    self._hold_timer = None
+                if self._recording:
+                    self._recording = False
+
+        NSEvent.addGlobalMonitorForEventsMatchingMask_handler_(NSFlagsChangedMask, handler)
+
+    def _maybe_start(self):
+        if self._processing or self._cmd_down_time is None:
+            return
+        if self._dictation_thread and self._dictation_thread.is_alive():
+            return
+        self._recording = True
+        self._dictation_recording_started_at = time.monotonic()
+        self._dictation_physical_key_seen_down = False
+        self._dictation_physical_key_up_since = None
+        self._frames = []
+        self._dictation_thread = threading.Thread(target=self._record_thread, daemon=True)
+        self._dictation_thread.start()
+
+    def _record_thread(self):
+        self._pending_state = "recording"
+        started = self._dictation_recording_started_at or time.monotonic()
+        capture_started = False
+        self._log("[dictation] capture starting")
+        if not self._dictation_input_is_blackhole():
+            self._begin_audio_duck()
+        try:
+            kwargs = dict(samplerate=SAMPLE_RATE, channels=1, dtype="float32")
+            if self._dictation_input_index is not None:
+                try:
+                    devices = self._query_devices()
+                    device = devices[self._dictation_input_index]
+                    kwargs["channels"] = preferred_input_channels(device)
+                    sd.check_input_settings(device=self._dictation_input_index, **kwargs)
+                    kwargs["device"] = self._dictation_input_index
+                except Exception:
+                    kwargs = dict(samplerate=SAMPLE_RATE, channels=1, dtype="float32")
+            with sd.InputStream(**kwargs) as stream:
+                started = time.monotonic()
+                self._dictation_recording_started_at = started
+                if not self._recording:
+                    return
+
+                def announce_capture_ready():
+                    nonlocal started
+                    started = time.monotonic()
+                    self._dictation_recording_started_at = started
+                    play_audio_cue(AUDIO_CUE_DICTATION_START)
+                    self._dictation_feedback.show_listening()
+                    self._log("[dictation] capture ready")
+
+                while True:
+                    now = time.monotonic()
+                    elapsed = now - started
+                    pressed = any_key_is_pressed(COMMAND_KEY_CODES)
+                    if pressed is True:
+                        self._dictation_physical_key_seen_down = True
+                        self._dictation_physical_key_up_since = None
+                    elif pressed is False and self._dictation_physical_key_seen_down:
+                        if self._dictation_physical_key_up_since is None:
+                            self._dictation_physical_key_up_since = now
+                    else:
+                        self._dictation_physical_key_up_since = None
+                    key_up_elapsed = None
+                    if self._dictation_physical_key_up_since is not None:
+                        key_up_elapsed = now - self._dictation_physical_key_up_since
+                    if not should_continue_dictation_recording(
+                        recording=self._recording,
+                        key_pressed=pressed,
+                        elapsed_seconds=elapsed,
+                        max_seconds=DICTATION_RECORDING_MAX_SECONDS,
+                        key_state_grace_seconds=DICTATION_KEY_STATE_GRACE_SECONDS,
+                        physical_key_seen_down=self._dictation_physical_key_seen_down,
+                        key_up_elapsed_seconds=key_up_elapsed,
+                        release_confirm_seconds=DICTATION_KEY_RELEASE_CONFIRM_SECONDS,
+                    ):
+                        if pressed is False:
+                            self._log("[dictation] stopped by physical key-state fallback")
+                        elif elapsed >= DICTATION_RECORDING_MAX_SECONDS:
+                            self._log("[dictation] stopped by max-duration failsafe")
+                        self._recording = False
+                        abort_stream_best_effort(stream, log=lambda message: self._log(f"[dictation] {message}"))
+                        break
+                    capture_started = append_chunk_after_capture_ready(
+                        stream,
+                        self._frames,
+                        block_size=512,
+                        capture_ready=capture_started,
+                        on_capture_ready=announce_capture_ready,
+                    )
+        except Exception as e:
+            print(f"[record] {e}")
+            self._log(f"[dictation] capture failed: {e}")
+            self._recording = False
+        finally:
+            self._recording = False
+            self._dictation_recording_started_at = None
+            self._dictation_physical_key_seen_down = False
+            self._dictation_physical_key_up_since = None
+            self._restore_audio_duck()
+            if capture_started:
+                play_audio_cue(AUDIO_CUE_DICTATION_END)
+            self._log(f"[dictation] capture finished frames={len(self._frames)}")
+        self._transcribe()
+
+    def _warm_up(self):
+        self._pending_state = "starting"
+        if self._warm_up_model(DICTATION_MODEL_KEY):
+            self._dictation_model_loaded.set()
+            self._pending_state = "idle"
+        os.environ["HF_HUB_OFFLINE"] = "1"
+
+    def _warm_up_model(self, model_key):
+        silence = np.zeros(SAMPLE_RATE, dtype=np.float32)
+        previous_offline = os.environ.get("HF_HUB_OFFLINE")
+        os.environ["HF_HUB_OFFLINE"] = "0"
+        try:
+            asr.transcribe(
+                asr.TranscribeRequest(
+                    audio=silence,
+                    model_repo=MODELS[model_key],
+                    sample_rate=SAMPLE_RATE,
+                    language=None,
+                    priority=asr.ASR_PRIORITY_HIGH,
+                    options={
+                        "temperature": 0.0,
+                        "condition_on_previous_text": False,
+                    },
+                )
+            )
+            return True
+        except Exception as e:
+            message = f"[warmup] {model_key}: {e}"
+            print(message)
+            self._log(message)
+            return False
+        finally:
+            if previous_offline is None:
+                os.environ.pop("HF_HUB_OFFLINE", None)
+            else:
+                os.environ["HF_HUB_OFFLINE"] = previous_offline
+
+    def _current_initial_prompt(self):
+        return build_initial_prompt(self._prompt_glossary_terms)
+
+    def _transcribe(self):
+        if not self._frames:
+            self._dictation_feedback.hide_processing()
+            self._pending_state = "idle"
+            self._log("[dictation] transcribe skipped: no frames")
+            return
+        self._processing = True
+        self._pending_state = "processing"
+        self._dictation_feedback.show_processing()
+        should_show_done = False
+        try:
+            self._log(f"[dictation] transcribe preparing frames={len(self._frames)}")
+            audio = downmix_to_mono(np.concatenate(self._frames, axis=0))
+            if is_silent_audio(audio):
+                self._dictation_feedback.hide_processing()
+                self._pending_state = "idle"
+                self._log("[dictation] transcribe skipped: silent audio")
+                return
+            beam_available = whisper_backend.beam_search_available()
+            decode_label = dictation_decode_label(beam_available=beam_available)
+            self._log(
+                f"[dictation] transcribe starting samples={len(audio)} "
+                f"model={DICTATION_MODEL_KEY} decode={decode_label}"
+            )
+            if not self._dictation_model_loaded.wait(timeout=30):
+                self._pending_state = "idle"
+                self._log("[dictation] transcribe skipped: model load timeout")
+                return
+            transcribe_kwargs = {}
+            result = None
+            text = ""
+            kept = False
+            error = None
+            try:
+                initial_prompt = self._current_initial_prompt()
+                transcribe_kwargs = dictation_transcribe_kwargs(
+                    beam_available=beam_available,
+                    initial_prompt=initial_prompt,
+                )
+                result = asr.transcribe(
+                    dictation_transcribe_request(
+                        audio,
+                        model_repo=MODELS[DICTATION_MODEL_KEY],
+                        sample_rate=SAMPLE_RATE,
+                        initial_prompt=initial_prompt,
+                    )
+                )
+                text = result.get("text", "").strip()
+                if should_keep_result(result, text=text, audio=audio):
+                    kept = True
+                    self._insert(text)
+                    self._log(f"[dictation] transcribe inserted chars={len(text)}")
+                else:
+                    self._log("[dictation] transcribe dropped result")
+            except Exception as e:
+                error = str(e)
+                print(f"[transcribe] {e}")
+                self._log(f"[dictation] transcribe failed: {e}")
+            finally:
+                self._save_dictation_debug_capture(
+                    audio=audio,
+                    transcribe_kwargs=transcribe_kwargs,
+                    result=result,
+                    text=text,
+                    kept=kept,
+                    error=error,
+                    decode_label=decode_label,
+                )
+            should_show_done = True
+        finally:
+            self._dictation_feedback.hide_processing()
+            if should_show_done:
+                self._pending_state = "done"
+                threading.Timer(0.8, lambda: setattr(self, "_pending_state", "idle")).start()
+            self._processing = False
+
+    def _log(self, message):
+        try:
+            LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+            with open(LOG_FILE, "a") as f:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {message}\n")
+        except Exception:
+            pass
+
+    def _save_dictation_debug_capture(
+        self,
+        *,
+        audio,
+        transcribe_kwargs,
+        result,
+        text,
+        kept,
+        error,
+        decode_label,
+    ):
+        if not self._dictation_debug_capture:
+            return
+        try:
+            metadata = {
+                "mode": "dictation",
+                "model_key": DICTATION_MODEL_KEY,
+                "model_repo": MODELS[DICTATION_MODEL_KEY],
+                "asr_route": asr.last_transcribe_route(),
+                "backend": json_safe(whisper_backend.backend_info()),
+                "decode_label": decode_label,
+                "transcribe_kwargs": json_safe(transcribe_kwargs),
+                "audio_metrics": json_safe(dictation_audio_quality_metrics(audio, sample_rate=SAMPLE_RATE)),
+                "duration_seconds": len(audio) / float(SAMPLE_RATE),
+                "samples": len(audio),
+                "prompt_glossary_terms": list(self._prompt_glossary_terms),
+                "result_language": (result or {}).get("language"),
+                "segments_count": len((result or {}).get("segments") or []),
+                "text": text,
+                "text_length": len(text or ""),
+                "kept_result": bool(kept),
+                "error": error,
+                "result": json_safe(result or {}),
+            }
+            folder = self._dictation_debug_store.save(
+                audio=audio,
+                sample_rate=SAMPLE_RATE,
+                metadata=metadata,
+            )
+            self._log(f"[dictation] debug capture saved: {folder}")
+        except Exception as exc:
+            self._log(f"[dictation] debug capture failed: {exc}")
+
+    def _insert(self, text):
+        ok = paste_text(text, log=self._log)
+        if not ok:
+            try:
+                rumps.notification(
+                    self._app_mode.app_name,
+                    "Paste failed",
+                    "Enable Accessibility for LWhis or Python. Clipboard was restored.",
+                )
+            except Exception:
+                pass
+
+
+def run_app(*, mode=APP_MODE_DICTATION):
+    import AppKit
+    AppKit.NSApplication.sharedApplication().setActivationPolicy_(
+        AppKit.NSApplicationActivationPolicyAccessory
+    )
+    LWhisDictation(mode=mode).run()
+
+
+if __name__ == "__main__":
+    run_app()

@@ -1,0 +1,44 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.superpowers/
+
+# Local runtime
+venv/
+settings.json
+settings.*.json
+lwhis.log
+lwhisper.log
+.lwhis.lock
+.lwhis-*.lock
+.lwhisper.lock
+audio_duck_state.json
+*.tmp
+*.backup
+build/
+dist/
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+
+# macOS
+.DS_Store
+Icon?
+
+# Local audio/session output
+*.wav
+*.mp3
+*.m4a
+*.flac
+
+# Generated local Finder app variants
+LWhis.app/
+LWhis Dictation.app/
+LWhis Live.app/

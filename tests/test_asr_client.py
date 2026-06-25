@@ -1,0 +1,100 @@
+import json
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import numpy as np
+
+from asr import TranscribeRequest
+from asr_transport import request_from_payload, result_to_payload
+
+
+class ASRClientTests(unittest.TestCase):
+    def test_client_posts_transcribe_request_and_decodes_result(self):
+        seen = []
+
+        def handle(payload):
+            request = request_from_payload(payload)
+            seen.append(request)
+            return result_to_payload({
+                "text": "hello",
+                "segments": [{"start": 0.0, "end": 1.0, "text": "hello"}],
+            })
+
+        with _fake_server(handle) as endpoint:
+            from asr_client import ASRClient
+
+            result = ASRClient(endpoint).transcribe(
+                TranscribeRequest(
+                    audio=np.array([0.1, 0.2], dtype=np.float32),
+                    model_repo="repo",
+                    sample_rate=16000,
+                )
+            )
+
+        self.assertEqual(result["text"], "hello")
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0].model_repo, "repo")
+        self.assertEqual(seen[0].sample_rate, 16000)
+
+    def test_client_raises_clear_error_on_http_failure(self):
+        def handle(payload):
+            return {"error": "bad"}
+
+        with _fake_server(handle, status=500) as endpoint:
+            from asr_client import ASRClient, ASRClientError
+
+            with self.assertRaises(ASRClientError) as raised:
+                ASRClient(endpoint).transcribe(
+                    TranscribeRequest(audio="/tmp/audio.wav", model_repo="repo")
+                )
+
+        self.assertIn("HTTP 500", str(raised.exception))
+
+
+class _Handler(BaseHTTPRequestHandler):
+    callback = None
+    status = 200
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        response = self.callback(payload)
+        body = json.dumps(response).encode("utf-8")
+        self.send_response(self.status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, fmt, *args):
+        return
+
+
+class _fake_server:
+    def __init__(self, callback, *, status=200):
+        self.callback = callback
+        self.status = status
+        self.server = None
+        self.thread = None
+
+    def __enter__(self):
+        class Handler(_Handler):
+            pass
+
+        Handler.callback = staticmethod(self.callback)
+        Handler.status = self.status
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        host, port = self.server.server_address
+        return f"http://{host}:{port}"
+
+    def __exit__(self, exc_type, exc, tb):
+        self.server.shutdown()
+        self.thread.join(timeout=1)
+        self.server.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

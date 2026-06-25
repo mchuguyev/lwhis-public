@@ -1,0 +1,209 @@
+import unittest
+
+from live_decode import LIVE_DECODE_BEAM_3, LIVE_DECODE_GREEDY
+
+
+class FakeBackend:
+    def __init__(self, *, beam_available=True):
+        self.beam_available = beam_available
+        self.calls = []
+
+    def beam_search_available(self):
+        return self.beam_available
+
+    def transcribe(self, *args, **kwargs):
+        self.calls.append((args, kwargs))
+        return {
+            "text": "hello",
+            "segments": [{"start": 0.0, "end": 1.0, "text": "hello"}],
+        }
+
+
+class ASRContractTests(unittest.TestCase):
+    def test_transcribe_maps_request_to_backend_kwargs(self):
+        from asr import TranscribeRequest, transcribe
+
+        backend = FakeBackend()
+        audio = object()
+        request = TranscribeRequest(
+            audio=audio,
+            model_repo="repo",
+            sample_rate=16000,
+            language="en",
+            decode_mode=LIVE_DECODE_BEAM_3,
+            initial_prompt="Use Anthropic.",
+            options={
+                "temperature": 0.0,
+                "condition_on_previous_text": False,
+            },
+        )
+
+        result = transcribe(request, backend=backend)
+
+        self.assertEqual(result["text"], "hello")
+        self.assertEqual(backend.calls, [(
+            (audio,),
+            {
+                "path_or_hf_repo": "repo",
+                "language": "en",
+                "initial_prompt": "Use Anthropic.",
+                "temperature": 0.0,
+                "condition_on_previous_text": False,
+                "beam_size": 3,
+            },
+        )])
+
+    def test_priority_and_sample_rate_are_metadata_not_mlx_kwargs(self):
+        from asr import TranscribeRequest, transcribe
+
+        backend = FakeBackend()
+        request = TranscribeRequest(
+            audio="audio.wav",
+            model_repo="repo",
+            sample_rate=48000,
+            priority="high",
+            request_id="dictation-1",
+        )
+
+        transcribe(request, backend=backend)
+
+        self.assertEqual(request.priority, "high")
+        self.assertEqual(request.sample_rate, 48000)
+        self.assertEqual(request.request_id, "dictation-1")
+        _, kwargs = backend.calls[0]
+        self.assertNotIn("priority", kwargs)
+        self.assertNotIn("sample_rate", kwargs)
+        self.assertNotIn("request_id", kwargs)
+
+    def test_default_priority_is_bulk(self):
+        from asr import TranscribeRequest
+
+        request = TranscribeRequest(audio=[], model_repo="repo")
+
+        self.assertEqual(request.priority, "bulk")
+
+    def test_greedy_decode_does_not_add_beam_size(self):
+        from asr import TranscribeRequest, transcribe
+
+        backend = FakeBackend()
+        request = TranscribeRequest(
+            audio=[],
+            model_repo="repo",
+            decode_mode=LIVE_DECODE_GREEDY,
+        )
+
+        transcribe(request, backend=backend)
+
+        _, kwargs = backend.calls[0]
+        self.assertNotIn("beam_size", kwargs)
+
+    def test_unavailable_beam_falls_back_to_greedy_kwargs(self):
+        from asr import TranscribeRequest, transcribe
+
+        backend = FakeBackend(beam_available=False)
+        request = TranscribeRequest(
+            audio=[],
+            model_repo="repo",
+            decode_mode=LIVE_DECODE_BEAM_3,
+        )
+
+        transcribe(request, backend=backend)
+
+        _, kwargs = backend.calls[0]
+        self.assertNotIn("beam_size", kwargs)
+
+    def test_backend_capabilities_are_exposed_without_importing_backend_in_callers(self):
+        from asr import backend_info, beam_search_available
+
+        class BackendWithInfo(FakeBackend):
+            def backend_info(self):
+                return {"name": "fake", "beam_search_available": self.beam_available}
+
+        self.assertTrue(beam_search_available(backend=BackendWithInfo()))
+        self.assertFalse(beam_search_available(backend=BackendWithInfo(beam_available=False)))
+        self.assertEqual(
+            backend_info(backend=BackendWithInfo(beam_available=False)),
+            {"name": "fake", "beam_search_available": False},
+        )
+
+    def test_transcribe_uses_server_client_when_no_backend_is_injected(self):
+        from asr import TranscribeRequest, last_transcribe_route, transcribe
+
+        class Client:
+            def __init__(self):
+                self.calls = []
+
+            def transcribe(self, request):
+                self.calls.append(request)
+                return {"text": "from server"}
+
+        client = Client()
+        request = TranscribeRequest(audio=[], model_repo="repo")
+
+        result = transcribe(
+            request,
+            client=client,
+            ensure_server_running=lambda: True,
+        )
+
+        self.assertEqual(result["text"], "from server")
+        self.assertEqual(client.calls, [request])
+        self.assertEqual(last_transcribe_route(), "server")
+
+    def test_transcribe_falls_back_to_in_process_when_server_client_fails(self):
+        from asr import TranscribeRequest, last_transcribe_route, transcribe
+
+        class Client:
+            def transcribe(self, request):
+                raise RuntimeError("server down")
+
+        backend = FakeBackend()
+        result = transcribe(
+            TranscribeRequest(audio=[], model_repo="repo"),
+            client=Client(),
+            backend=backend,
+            use_server=True,
+            ensure_server_running=lambda: True,
+        )
+
+        self.assertEqual(result["text"], "hello")
+        self.assertEqual(len(backend.calls), 1)
+        self.assertEqual(last_transcribe_route(), "in_process_fallback")
+
+    def test_injected_backend_can_bypass_server_mode(self):
+        from asr import TranscribeRequest, last_transcribe_route, transcribe
+
+        class Client:
+            def transcribe(self, request):
+                raise AssertionError("client should not be used")
+
+        backend = FakeBackend()
+        result = transcribe(
+            TranscribeRequest(audio=[], model_repo="repo"),
+            client=Client(),
+            backend=backend,
+            use_server=False,
+        )
+
+        self.assertEqual(result["text"], "hello")
+        self.assertEqual(len(backend.calls), 1)
+        self.assertEqual(last_transcribe_route(), "in_process")
+
+    def test_unhealthy_server_records_in_process_fallback_route(self):
+        from asr import TranscribeRequest, last_transcribe_route, transcribe
+
+        backend = FakeBackend()
+
+        result = transcribe(
+            TranscribeRequest(audio=[], model_repo="repo"),
+            backend=backend,
+            use_server=True,
+            ensure_server_running=lambda: False,
+        )
+
+        self.assertEqual(result["text"], "hello")
+        self.assertEqual(last_transcribe_route(), "in_process_fallback")
+
+
+if __name__ == "__main__":
+    unittest.main()

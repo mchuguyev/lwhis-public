@@ -1,0 +1,7 @@
+*.wav
+*.caf
+*.aiff
+*.pcm
+capture_system_audio
+build/
+DerivedData/

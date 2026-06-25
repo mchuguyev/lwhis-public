@@ -1,0 +1,6 @@
+# Optional local speaker diarization or future audio processing experiments.
+# Install only when a feature explicitly asks for it.
+pyannote.audio
+
+# Optional macOS calendar integrations for future local scheduling features.
+pyobjc-framework-EventKit

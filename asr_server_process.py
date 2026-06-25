@@ -1,0 +1,67 @@
+"""Process management helpers for the local ASR server."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+from urllib import error, request
+
+from asr_client import DEFAULT_ASR_SERVER_URL
+
+
+ASR_SERVER_READY_TIMEOUT_SECONDS = 5.0
+
+
+def asr_server_endpoint():
+    return os.environ.get("LWHIS_ASR_SERVER_URL", DEFAULT_ASR_SERVER_URL).rstrip("/")
+
+
+def is_asr_server_healthy(endpoint=None, *, timeout=0.25):
+    endpoint = (endpoint or asr_server_endpoint()).rstrip("/")
+    try:
+        with request.urlopen(f"{endpoint}/health", timeout=timeout) as response:
+            return int(getattr(response, "status", 200)) == 200
+    except (OSError, error.URLError):
+        return False
+
+
+def resolve_server_root(app_dir=None):
+    app_dir = Path(app_dir or Path(__file__).resolve().parent)
+    env_root = os.environ.get("LWHIS_ASR_SERVER_ROOT")
+    if env_root:
+        return Path(env_root).expanduser().resolve()
+    sibling = app_dir.parent / "lwhis"
+    if sibling != app_dir and (sibling / "asr_server.py").exists():
+        return sibling
+    return app_dir
+
+
+def start_asr_server_process():
+    server_root = resolve_server_root()
+    env = dict(os.environ)
+    env["LWHIS_ASR_SERVER_CHILD"] = "1"
+    return subprocess.Popen(
+        [sys.executable, "-m", "asr_server"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=env,
+        cwd=str(server_root),
+    )
+
+
+def ensure_asr_server_running(endpoint=None):
+    endpoint = (endpoint or asr_server_endpoint()).rstrip("/")
+    if is_asr_server_healthy(endpoint):
+        return True
+    process = start_asr_server_process()
+    deadline = time.monotonic() + ASR_SERVER_READY_TIMEOUT_SECONDS
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            return is_asr_server_healthy(endpoint)
+        if is_asr_server_healthy(endpoint):
+            return True
+        time.sleep(0.05)
+    return is_asr_server_healthy(endpoint)

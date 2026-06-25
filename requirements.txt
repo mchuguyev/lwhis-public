@@ -1,0 +1,10 @@
+numpy
+scipy
+sounddevice
+rumps
+mlx
+mlx-whisper
+huggingface_hub
+Pillow
+pyobjc-framework-Cocoa
+pyobjc-framework-Quartz

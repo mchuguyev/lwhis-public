@@ -1,0 +1,105 @@
+import unittest
+
+from keyboard_state import any_key_is_pressed, should_continue_dictation_recording
+
+
+class KeyboardStateTests(unittest.TestCase):
+    def test_should_continue_recording_while_key_is_down(self):
+        self.assertTrue(should_continue_dictation_recording(
+            recording=True,
+            key_pressed=True,
+            elapsed_seconds=1.0,
+            max_seconds=10.0,
+        ))
+
+    def test_should_stop_when_recording_flag_is_clear(self):
+        self.assertFalse(should_continue_dictation_recording(
+            recording=False,
+            key_pressed=True,
+            elapsed_seconds=1.0,
+            max_seconds=10.0,
+        ))
+
+    def test_initial_physical_key_false_does_not_stop_recording(self):
+        self.assertTrue(should_continue_dictation_recording(
+            recording=True,
+            key_pressed=False,
+            elapsed_seconds=1.0,
+            max_seconds=10.0,
+        ))
+
+    def test_should_stop_when_seen_physical_key_is_confirmed_up(self):
+        self.assertFalse(should_continue_dictation_recording(
+            recording=True,
+            key_pressed=False,
+            elapsed_seconds=1.0,
+            max_seconds=10.0,
+            physical_key_seen_down=True,
+            key_up_elapsed_seconds=0.25,
+            release_confirm_seconds=0.2,
+        ))
+
+    def test_should_wait_for_release_confirmation(self):
+        self.assertTrue(should_continue_dictation_recording(
+            recording=True,
+            key_pressed=False,
+            elapsed_seconds=1.0,
+            max_seconds=10.0,
+            physical_key_seen_down=True,
+            key_up_elapsed_seconds=0.05,
+            release_confirm_seconds=0.2,
+        ))
+
+    def test_should_ignore_physical_key_false_during_grace_period(self):
+        self.assertTrue(should_continue_dictation_recording(
+            recording=True,
+            key_pressed=False,
+            elapsed_seconds=0.1,
+            max_seconds=10.0,
+            key_state_grace_seconds=0.75,
+            physical_key_seen_down=True,
+            key_up_elapsed_seconds=0.25,
+            release_confirm_seconds=0.2,
+        ))
+
+    def test_unknown_key_state_keeps_recording_until_timeout(self):
+        self.assertTrue(should_continue_dictation_recording(
+            recording=True,
+            key_pressed=None,
+            elapsed_seconds=1.0,
+            max_seconds=10.0,
+        ))
+        self.assertFalse(should_continue_dictation_recording(
+            recording=True,
+            key_pressed=None,
+            elapsed_seconds=10.0,
+            max_seconds=10.0,
+        ))
+
+    def test_any_key_is_pressed_returns_true_when_one_key_is_down(self):
+        states = {54: False, 55: True}
+
+        self.assertTrue(any_key_is_pressed(
+            (54, 55),
+            reader=lambda key_code, state_id=None: states[key_code],
+        ))
+
+    def test_any_key_is_pressed_returns_none_when_state_is_unknown(self):
+        states = {54: False, 55: None}
+
+        self.assertIsNone(any_key_is_pressed(
+            (54, 55),
+            reader=lambda key_code, state_id=None: states[key_code],
+        ))
+
+    def test_any_key_is_pressed_returns_false_when_all_keys_are_up(self):
+        states = {54: False, 55: False}
+
+        self.assertFalse(any_key_is_pressed(
+            (54, 55),
+            reader=lambda key_code, state_id=None: states[key_code],
+        ))
+
+
+if __name__ == "__main__":
+    unittest.main()

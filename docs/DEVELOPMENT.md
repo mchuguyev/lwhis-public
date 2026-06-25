@@ -1,0 +1,62 @@
+# Development
+
+## Repository Boundary
+
+This repository owns:
+
+- Dictation app shell and menu;
+- right-Command recording flow;
+- pasteboard and Accessibility flow;
+- audio ducking;
+- local ASR server;
+- shared ASR contract source of truth for the companion Live repository.
+
+The sibling `../lwhis-live` repository owns Live Transcriber.
+
+## Common Commands
+
+```bash
+scripts/run_tests.sh
+scripts/build_app.sh
+scripts/audit_public_repo.sh
+```
+
+## Shared ASR Contract
+
+These files are shared with `../lwhis-live`:
+
+- `asr.py`
+- `asr_client.py`
+- `asr_models.py`
+- `asr_server_process.py`
+- `asr_transport.py`
+- `live_decode.py`
+- `live_models.py`
+- `whisper_backend.py`
+
+After changing any of them, sync the sibling copy and run:
+
+```bash
+venv/bin/python tools/check_shared_drift.py
+```
+
+Also run both repositories' unit tests.
+
+## Runtime State
+
+Do not write settings, logs, locks, or debug captures into the source tree. Use `app_paths.py` for app-owned storage paths.
+
+## Vendored Backend
+
+`vendor/mlx_whisper_beam` is intentionally tracked because `whisper_backend.py` uses it for Beam decode support. Treat maintenance comments inside vendored code as upstream notes, not product backlog. Change vendored code only when updating or replacing the backend deliberately.
+
+## Packaging
+
+`tools/build_macos_app.sh` builds `LWhis Dictation.app` from:
+
+- `packaging/macos/Info.plist`
+- `assets/appicon/`
+- `tools/lwhis_launcher.c`
+- the local `venv`
+
+Generated `.app` bundles are ignored by git.
