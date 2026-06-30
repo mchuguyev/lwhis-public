@@ -10,6 +10,7 @@ from pathlib import Path
 
 DEFAULT_SHARED_FILES = [
     "asr.py",
+    "asr_audio_filter.py",
     "asr_client.py",
     "asr_models.py",
     "asr_server_process.py",

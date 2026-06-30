@@ -100,9 +100,16 @@ class DictationQualityTests(unittest.TestCase):
 
     def test_dictation_audio_gate_keeps_sustained_short_speech(self):
         audio = np.zeros(16000 * 4, dtype=np.float32)
-        audio[-16000:] = 0.04
+        t = np.arange(16000, dtype=np.float32) / 16000.0
+        audio[-16000:] = np.sin(2.0 * np.pi * 440.0 * t).astype(np.float32) * 0.04
 
         self.assertTrue(should_transcribe_dictation_audio(audio, sample_rate=16000))
+
+    def test_dictation_audio_gate_rejects_low_frequency_non_speech_noise(self):
+        t = np.arange(16000 * 4, dtype=np.float32) / 16000.0
+        audio = np.sin(2.0 * np.pi * 80.0 * t).astype(np.float32) * 0.05
+
+        self.assertFalse(should_transcribe_dictation_audio(audio, sample_rate=16000))
 
 
 if __name__ == "__main__":

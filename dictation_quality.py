@@ -1,7 +1,7 @@
 """Single source of truth for ordinary dictation transcription quality."""
 
 from asr import ASR_PRIORITY_HIGH, TranscribeRequest
-from asr_result_filter import has_sufficient_speech_activity
+from asr_result_filter import ASR_AUDIO_PROFILE_DICTATION, has_sufficient_speech_activity
 from dictation_language import DICTATION_LANGUAGE_ENGLISH, dictation_asr_language
 from asr_models import DEFAULT_MODEL_KEY
 from live_decode import LIVE_DECODE_BEAM_3, decode_diagnostics_label, transcribe_decode_kwargs
@@ -21,7 +21,11 @@ def dictation_transcribe_options():
 
 
 def should_transcribe_dictation_audio(audio, *, sample_rate):
-    return has_sufficient_speech_activity(audio, sample_rate=sample_rate)
+    return has_sufficient_speech_activity(
+        audio,
+        sample_rate=sample_rate,
+        profile=ASR_AUDIO_PROFILE_DICTATION,
+    )
 
 
 def dictation_transcribe_request(

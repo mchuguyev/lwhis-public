@@ -102,9 +102,10 @@ class DictationDebugStoreTests(unittest.TestCase):
         self.assertGreaterEqual(DICTATION_DEBUG_MAX_ENTRIES, 30)
 
     def test_audio_quality_metrics_include_level_and_activity(self):
+        t = np.arange(16000, dtype=np.float32) / 16000.0
         audio = np.concatenate([
             np.zeros(16000, dtype=np.float32),
-            np.full(16000, 0.02, dtype=np.float32),
+            np.sin(2.0 * np.pi * 440.0 * t).astype(np.float32) * 0.02,
         ])
 
         metrics = dictation_audio_quality_metrics(audio, sample_rate=16000)

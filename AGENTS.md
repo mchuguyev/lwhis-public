@@ -23,6 +23,22 @@ These files are shared-contract files, not product-private files:
 
 If a task changes the ASR request/response shape, model catalog, decode behavior, backend capability metadata, server URL behavior, or fallback behavior, update both repositories in the same coordinated task and run both test suites.
 
+## Cross-Product ASR Quality
+
+Audio-quality, speech-activity, noise-gating, no-speech filtering,
+hallucination-reduction, decode-option, and ASR-result filtering changes are
+cross-product concerns.
+
+When changing any of these behaviors in Live or Dictation:
+
+- Inspect the sibling repository before implementation.
+- Prefer shared utility modules with product-specific profiles over copied local logic.
+- Update both repositories when the behavior is generally useful.
+- If divergence is intentional, document why in the commit message and tests.
+- Do not use text or phrase blacklists as the primary hallucination fix; first investigate acoustic gating, ASR metadata, capture behavior, and decode settings.
+- Add focused tests in both products for shared behavior.
+- Run both test suites and `tools/check_shared_drift.py` when shared utilities change.
+
 ## Vendored Shared Utilities
 
 Some small utility files are copied into both repositories. If you change one of these files, run:
