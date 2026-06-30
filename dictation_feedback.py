@@ -4,6 +4,7 @@ import math
 import threading
 
 from appkit_ui import on_main_thread
+from dictation_language import DICTATION_LANGUAGE_ENGLISH, dictation_language_flag
 
 
 HUD_WIDTH = 188.0
@@ -49,7 +50,9 @@ def hud_frame_near_rect(anchor_rect, screen_rect, *, size=(HUD_WIDTH, HUD_HEIGHT
     return (x, y, width, height)
 
 
-def hud_label_for_state(state):
+def hud_label_for_state(state, *, language_mode=DICTATION_LANGUAGE_ENGLISH):
+    if state == HUD_STATE_LISTENING:
+        return f"{HUD_LABELS[HUD_STATE_LISTENING]} {dictation_language_flag(language_mode)}"
     return HUD_LABELS.get(state, HUD_LABELS[HUD_STATE_PROCESSING])
 
 
@@ -67,8 +70,8 @@ def _estimated_label_width(text):
     return width
 
 
-def hud_size_for_state(state):
-    label_width = _estimated_label_width(hud_label_for_state(state))
+def hud_size_for_state(state, *, language_mode=DICTATION_LANGUAGE_ENGLISH):
+    label_width = _estimated_label_width(hud_label_for_state(state, language_mode=language_mode))
     width = label_width + HUD_HORIZONTAL_PADDING * 2.0
     width = max(HUD_MIN_WIDTH, min(HUD_WIDTH, width))
     width = math.ceil(width / 2.0) * 2.0
@@ -155,8 +158,8 @@ class DictationFeedback:
         self._pulse_timer = None
         self._pulse_step = 0
 
-    def show_listening(self):
-        self._request_state(HUD_STATE_LISTENING)
+    def show_listening(self, language_mode=DICTATION_LANGUAGE_ENGLISH):
+        self._request_state(HUD_STATE_LISTENING, language_mode=language_mode)
 
     def show_processing(self):
         self._request_state(HUD_STATE_PROCESSING)
@@ -164,25 +167,25 @@ class DictationFeedback:
     def hide_processing(self):
         self._request_state(None)
 
-    def _request_state(self, state):
+    def _request_state(self, state, *, language_mode=DICTATION_LANGUAGE_ENGLISH):
         with self._lock:
             self._generation += 1
             generation = self._generation
-        on_main_thread(lambda: self._apply_state(state, generation))
+        on_main_thread(lambda: self._apply_state(state, generation, language_mode))
 
     def _generation_is_current(self, generation):
         with self._lock:
             return generation == self._generation
 
-    def _apply_state(self, state, generation):
+    def _apply_state(self, state, generation, language_mode=DICTATION_LANGUAGE_ENGLISH):
         if not self._generation_is_current(generation):
             return
         if state is None:
             self._hide_hud()
             return
-        self._show_hud(state)
+        self._show_hud(state, language_mode=language_mode)
 
-    def _show_hud(self, state):
+    def _show_hud(self, state, *, language_mode=DICTATION_LANGUAGE_ENGLISH):
         try:
             from AppKit import (
                 NSBackingStoreBuffered,
@@ -201,8 +204,8 @@ class DictationFeedback:
                 NSStatusWindowLevel,
             )
 
-            text = hud_label_for_state(state)
-            width, height = hud_size_for_state(state)
+            text = hud_label_for_state(state, language_mode=language_mode)
+            width, height = hud_size_for_state(state, language_mode=language_mode)
             point = NSEvent.mouseLocation()
             frame = hud_frame_near_rect(
                 (float(point.x), float(point.y), 1.0, 1.0),

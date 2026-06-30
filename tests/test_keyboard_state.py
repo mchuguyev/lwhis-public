@@ -1,6 +1,6 @@
 import unittest
 
-from keyboard_state import any_key_is_pressed, should_continue_dictation_recording
+from keyboard_state import SHIFT_KEY_CODES, any_key_is_pressed, should_continue_dictation_recording
 
 
 class KeyboardStateTests(unittest.TestCase):
@@ -99,6 +99,9 @@ class KeyboardStateTests(unittest.TestCase):
             (54, 55),
             reader=lambda key_code, state_id=None: states[key_code],
         ))
+
+    def test_shift_key_codes_cover_left_and_right_shift(self):
+        self.assertEqual(SHIFT_KEY_CODES, (56, 60))
 
 
 if __name__ == "__main__":

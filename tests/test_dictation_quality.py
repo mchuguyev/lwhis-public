@@ -1,12 +1,16 @@
 import unittest
 
+import numpy as np
+
 from dictation_quality import (
     DICTATION_MODEL_KEY,
     DICTATION_DECODE_MODE,
     dictation_transcribe_request,
     dictation_decode_label,
     dictation_transcribe_kwargs,
+    should_transcribe_dictation_audio,
 )
+from dictation_language import DICTATION_LANGUAGE_ENGLISH_RUSSIAN
 from asr_models import DEFAULT_MODEL_KEY
 
 
@@ -20,7 +24,7 @@ class DictationQualityTests(unittest.TestCase):
         self.assertEqual(kwargs["beam_size"], 3)
         self.assertEqual(kwargs["temperature"], 0.0)
         self.assertIsNone(kwargs["initial_prompt"])
-        self.assertIsNone(kwargs["language"])
+        self.assertEqual(kwargs["language"], "en")
         self.assertFalse(kwargs["condition_on_previous_text"])
         self.assertEqual(dictation_decode_label(beam_available=True), "Beam 3")
 
@@ -31,6 +35,14 @@ class DictationQualityTests(unittest.TestCase):
         )
 
         self.assertEqual(kwargs["initial_prompt"], "ASR glossary: Claude Code, BlackHole 2ch.")
+
+    def test_dictation_mixed_language_mode_uses_auto_asr_language(self):
+        kwargs = dictation_transcribe_kwargs(
+            beam_available=True,
+            language_mode=DICTATION_LANGUAGE_ENGLISH_RUSSIAN,
+        )
+
+        self.assertIsNone(kwargs["language"])
 
     def test_dictation_builds_high_priority_asr_request(self):
         from asr import ASR_PRIORITY_HIGH, TranscribeRequest
@@ -48,7 +60,7 @@ class DictationQualityTests(unittest.TestCase):
         self.assertIs(request.audio, audio)
         self.assertEqual(request.model_repo, "repo")
         self.assertEqual(request.sample_rate, 16000)
-        self.assertIsNone(request.language)
+        self.assertEqual(request.language, "en")
         self.assertEqual(request.decode_mode, DICTATION_DECODE_MODE)
         self.assertEqual(request.initial_prompt, "ASR glossary: Claude Code.")
         self.assertEqual(request.priority, ASR_PRIORITY_HIGH)
@@ -56,12 +68,41 @@ class DictationQualityTests(unittest.TestCase):
         self.assertFalse(request.options["condition_on_previous_text"])
         self.assertNotIn("beam_size", request.options)
 
+    def test_dictation_builds_mixed_language_asr_request(self):
+        audio = object()
+
+        request = dictation_transcribe_request(
+            audio,
+            model_repo="repo",
+            sample_rate=16000,
+            language_mode=DICTATION_LANGUAGE_ENGLISH_RUSSIAN,
+        )
+
+        self.assertIsNone(request.language)
+
     def test_dictation_falls_back_to_greedy_without_beam(self):
         kwargs = dictation_transcribe_kwargs(beam_available=False)
 
         self.assertNotIn("beam_size", kwargs)
         self.assertEqual(kwargs["temperature"], 0.0)
         self.assertEqual(dictation_decode_label(beam_available=False), "Greedy (Beam unavailable)")
+
+    def test_dictation_audio_gate_rejects_short_noise_spike(self):
+        audio = np.zeros(16000 * 4, dtype=np.float32)
+        audio[-8000:] = 0.04
+
+        self.assertFalse(should_transcribe_dictation_audio(audio, sample_rate=16000))
+
+    def test_dictation_audio_gate_rejects_sustained_low_level_noise(self):
+        audio = np.ones(16000 * 4, dtype=np.float32) * 0.0065
+
+        self.assertFalse(should_transcribe_dictation_audio(audio, sample_rate=16000))
+
+    def test_dictation_audio_gate_keeps_sustained_short_speech(self):
+        audio = np.zeros(16000 * 4, dtype=np.float32)
+        audio[-16000:] = 0.04
+
+        self.assertTrue(should_transcribe_dictation_audio(audio, sample_rate=16000))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,11 @@
 import unittest
+from pathlib import Path
 
-from dictation_capture import append_chunk_after_capture_ready, abort_stream_best_effort
+from dictation_capture import (
+    append_chunk_after_capture_ready,
+    abort_stream_best_effort,
+    close_stream_best_effort,
+)
 
 
 class _Chunk:
@@ -22,6 +27,14 @@ class _Stream:
 
 
 class DictationCaptureTests(unittest.TestCase):
+    def test_dictation_app_avoids_blocking_input_stream_context_shutdown(self):
+        source = (Path(__file__).resolve().parents[1] / "dictation_app.py").read_text()
+
+        self.assertIn("close_stream_best_effort(", source)
+        self.assertIn("stream.start()", source)
+        self.assertNotIn("abort_stream_best_effort(stream", source)
+        self.assertNotIn("with sd.InputStream", source)
+
     def test_marks_capture_ready_after_first_audio_read_before_appending(self):
         events = []
         frames = []
@@ -73,6 +86,34 @@ class DictationCaptureTests(unittest.TestCase):
 
         self.assertFalse(abort_stream_best_effort(Stream(), log=events.append))
         self.assertEqual(events, ["dictation stream abort failed: blocked"])
+
+    def test_close_stream_best_effort_closes_without_stopping_or_aborting(self):
+        events = []
+
+        class Stream:
+            def stop(self):
+                events.append("stop")
+                raise RuntimeError("stop should not be called")
+
+            def abort(self):
+                events.append("abort")
+                raise RuntimeError("abort should not be called")
+
+            def close(self):
+                events.append("close")
+
+        self.assertTrue(close_stream_best_effort(Stream(), log=events.append))
+        self.assertEqual(events, ["close"])
+
+    def test_close_stream_best_effort_logs_failures(self):
+        events = []
+
+        class Stream:
+            def close(self):
+                raise RuntimeError("blocked")
+
+        self.assertFalse(close_stream_best_effort(Stream(), log=events.append))
+        self.assertEqual(events, ["dictation stream close failed: blocked"])
 
 
 if __name__ == "__main__":

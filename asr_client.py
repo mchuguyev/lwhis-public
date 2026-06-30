@@ -34,6 +34,7 @@ class ASRClient:
                 status = int(getattr(response, "status", 200))
                 body = response.read().decode("utf-8")
         except error.HTTPError as exc:
+            exc.close()
             raise ASRClientError(f"ASR server HTTP {exc.code}") from exc
         except OSError as exc:
             raise ASRClientError(f"ASR server unavailable: {exc}") from exc

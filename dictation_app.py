@@ -20,7 +20,7 @@ from app_paths import dictation_logs_dir, dictation_runtime_dir, dictation_setti
 from app_settings import load_app_settings, save_app_settings
 from asr_models import MODELS
 from asr_prompt import build_initial_prompt, normalize_glossary
-from asr_result_filter import is_silent_audio, should_keep_result
+from asr_result_filter import should_keep_result
 from audio_capture import downmix_to_mono, is_blackhole_device_name, preferred_input_channels
 from audio_duck import (
     AUDIO_MODE_LABELS,
@@ -33,7 +33,7 @@ from audio_feedback import (
     AUDIO_CUE_DICTATION_START,
     play_audio_cue,
 )
-from dictation_capture import abort_stream_best_effort, append_chunk_after_capture_ready
+from dictation_capture import append_chunk_after_capture_ready, close_stream_best_effort
 from dictation_debug import (
     DICTATION_DEBUG_SETTINGS_KEY,
     DICTATION_DEBUG_USER_SET_SETTINGS_KEY,
@@ -44,11 +44,18 @@ from dictation_debug import (
     json_safe,
 )
 from dictation_feedback import DictationFeedback
+from dictation_language import (
+    DICTATION_LANGUAGE_ENGLISH,
+    dictation_allowed_result_languages,
+    dictation_asr_language,
+    dictation_language_mode_for_shift,
+)
 from dictation_quality import (
     DICTATION_MODEL_KEY,
     dictation_decode_label,
     dictation_transcribe_kwargs,
     dictation_transcribe_request,
+    should_transcribe_dictation_audio,
 )
 from input_devices import (
     default_dictation_input_index,
@@ -57,6 +64,8 @@ from input_devices import (
 )
 from keyboard_state import (
     COMMAND_KEY_CODES,
+    RIGHT_COMMAND_KEY_CODE,
+    SHIFT_KEY_CODES,
     any_key_is_pressed,
     should_continue_dictation_recording,
 )
@@ -108,6 +117,8 @@ class LWhisDictation(rumps.App):
         self._dictation_recording_started_at = None
         self._dictation_physical_key_seen_down = False
         self._dictation_physical_key_up_since = None
+        self._dictation_language_mode = DICTATION_LANGUAGE_ENGLISH
+        self._dictation_shift_fallback = False
         self._processing = False
         self._frames = []
         self._pending_state = "starting"
@@ -332,19 +343,27 @@ class LWhisDictation(rumps.App):
     def _setup_key_monitor(self):
         from AppKit import NSEvent
         NSFlagsChangedMask = 1 << 12
-        RIGHT_CMD = 54
-        CMD_MASK = 1 << 20
+        try:
+            from AppKit import NSEventModifierFlagCommand, NSEventModifierFlagShift
+            command_mask = int(NSEventModifierFlagCommand)
+            shift_mask = int(NSEventModifierFlagShift)
+        except Exception:
+            command_mask = 1 << 20
+            shift_mask = 1 << 17
 
         def handler(event):
-            if event.keyCode() != RIGHT_CMD:
+            if event.keyCode() != RIGHT_COMMAND_KEY_CODE:
                 return
-            cmd_held = bool(event.modifierFlags() & CMD_MASK)
+            flags = int(event.modifierFlags())
+            cmd_held = bool(flags & command_mask)
             if cmd_held and self._cmd_down_time is None:
                 self._cmd_down_time = time.time()
+                self._dictation_shift_fallback = bool(flags & shift_mask)
                 self._hold_timer = threading.Timer(HOLD_THRESHOLD, self._maybe_start)
                 self._hold_timer.start()
             elif not cmd_held and self._cmd_down_time is not None:
                 self._cmd_down_time = None
+                self._dictation_shift_fallback = False
                 if self._hold_timer:
                     self._hold_timer.cancel()
                     self._hold_timer = None
@@ -358,6 +377,10 @@ class LWhisDictation(rumps.App):
             return
         if self._dictation_thread and self._dictation_thread.is_alive():
             return
+        shift_pressed = any_key_is_pressed(SHIFT_KEY_CODES)
+        if shift_pressed is None:
+            shift_pressed = self._dictation_shift_fallback
+        self._dictation_language_mode = dictation_language_mode_for_shift(shift_pressed)
         self._recording = True
         self._dictation_recording_started_at = time.monotonic()
         self._dictation_physical_key_seen_down = False
@@ -367,12 +390,14 @@ class LWhisDictation(rumps.App):
         self._dictation_thread.start()
 
     def _record_thread(self):
+        language_mode = self._dictation_language_mode
         self._pending_state = "recording"
         started = self._dictation_recording_started_at or time.monotonic()
         capture_started = False
-        self._log("[dictation] capture starting")
+        self._log(f"[dictation] capture starting language_mode={language_mode}")
         if not self._dictation_input_is_blackhole():
             self._begin_audio_duck()
+        stream = None
         try:
             kwargs = dict(samplerate=SAMPLE_RATE, channels=1, dtype="float32")
             if self._dictation_input_index is not None:
@@ -384,64 +409,69 @@ class LWhisDictation(rumps.App):
                     kwargs["device"] = self._dictation_input_index
                 except Exception:
                     kwargs = dict(samplerate=SAMPLE_RATE, channels=1, dtype="float32")
-            with sd.InputStream(**kwargs) as stream:
+            stream = sd.InputStream(**kwargs)
+            stream.start()
+            started = time.monotonic()
+            self._dictation_recording_started_at = started
+            if not self._recording:
+                return
+
+            def announce_capture_ready():
+                nonlocal started
                 started = time.monotonic()
                 self._dictation_recording_started_at = started
-                if not self._recording:
-                    return
+                play_audio_cue(AUDIO_CUE_DICTATION_START)
+                self._dictation_feedback.show_listening(language_mode)
+                self._log(f"[dictation] capture ready language_mode={language_mode}")
 
-                def announce_capture_ready():
-                    nonlocal started
-                    started = time.monotonic()
-                    self._dictation_recording_started_at = started
-                    play_audio_cue(AUDIO_CUE_DICTATION_START)
-                    self._dictation_feedback.show_listening()
-                    self._log("[dictation] capture ready")
-
-                while True:
-                    now = time.monotonic()
-                    elapsed = now - started
-                    pressed = any_key_is_pressed(COMMAND_KEY_CODES)
-                    if pressed is True:
-                        self._dictation_physical_key_seen_down = True
-                        self._dictation_physical_key_up_since = None
-                    elif pressed is False and self._dictation_physical_key_seen_down:
-                        if self._dictation_physical_key_up_since is None:
-                            self._dictation_physical_key_up_since = now
-                    else:
-                        self._dictation_physical_key_up_since = None
-                    key_up_elapsed = None
-                    if self._dictation_physical_key_up_since is not None:
-                        key_up_elapsed = now - self._dictation_physical_key_up_since
-                    if not should_continue_dictation_recording(
-                        recording=self._recording,
-                        key_pressed=pressed,
-                        elapsed_seconds=elapsed,
-                        max_seconds=DICTATION_RECORDING_MAX_SECONDS,
-                        key_state_grace_seconds=DICTATION_KEY_STATE_GRACE_SECONDS,
-                        physical_key_seen_down=self._dictation_physical_key_seen_down,
-                        key_up_elapsed_seconds=key_up_elapsed,
-                        release_confirm_seconds=DICTATION_KEY_RELEASE_CONFIRM_SECONDS,
-                    ):
-                        if pressed is False:
-                            self._log("[dictation] stopped by physical key-state fallback")
-                        elif elapsed >= DICTATION_RECORDING_MAX_SECONDS:
-                            self._log("[dictation] stopped by max-duration failsafe")
-                        self._recording = False
-                        abort_stream_best_effort(stream, log=lambda message: self._log(f"[dictation] {message}"))
-                        break
-                    capture_started = append_chunk_after_capture_ready(
-                        stream,
-                        self._frames,
-                        block_size=512,
-                        capture_ready=capture_started,
-                        on_capture_ready=announce_capture_ready,
-                    )
+            while True:
+                now = time.monotonic()
+                elapsed = now - started
+                pressed = any_key_is_pressed(COMMAND_KEY_CODES)
+                if pressed is True:
+                    self._dictation_physical_key_seen_down = True
+                    self._dictation_physical_key_up_since = None
+                elif pressed is False and self._dictation_physical_key_seen_down:
+                    if self._dictation_physical_key_up_since is None:
+                        self._dictation_physical_key_up_since = now
+                else:
+                    self._dictation_physical_key_up_since = None
+                key_up_elapsed = None
+                if self._dictation_physical_key_up_since is not None:
+                    key_up_elapsed = now - self._dictation_physical_key_up_since
+                if not should_continue_dictation_recording(
+                    recording=self._recording,
+                    key_pressed=pressed,
+                    elapsed_seconds=elapsed,
+                    max_seconds=DICTATION_RECORDING_MAX_SECONDS,
+                    key_state_grace_seconds=DICTATION_KEY_STATE_GRACE_SECONDS,
+                    physical_key_seen_down=self._dictation_physical_key_seen_down,
+                    key_up_elapsed_seconds=key_up_elapsed,
+                    release_confirm_seconds=DICTATION_KEY_RELEASE_CONFIRM_SECONDS,
+                ):
+                    if pressed is False:
+                        self._log("[dictation] stopped by physical key-state fallback")
+                    elif elapsed >= DICTATION_RECORDING_MAX_SECONDS:
+                        self._log("[dictation] stopped by max-duration failsafe")
+                    self._recording = False
+                    break
+                capture_started = append_chunk_after_capture_ready(
+                    stream,
+                    self._frames,
+                    block_size=512,
+                    capture_ready=capture_started,
+                    on_capture_ready=announce_capture_ready,
+                )
         except Exception as e:
             print(f"[record] {e}")
             self._log(f"[dictation] capture failed: {e}")
             self._recording = False
         finally:
+            if stream is not None:
+                close_stream_best_effort(
+                    stream,
+                    log=lambda message: self._log(f"[dictation] {message}"),
+                )
             self._recording = False
             self._dictation_recording_started_at = None
             self._dictation_physical_key_seen_down = False
@@ -450,7 +480,7 @@ class LWhisDictation(rumps.App):
             if capture_started:
                 play_audio_cue(AUDIO_CUE_DICTATION_END)
             self._log(f"[dictation] capture finished frames={len(self._frames)}")
-        self._transcribe()
+        self._transcribe(language_mode=language_mode)
 
     def _warm_up(self):
         self._pending_state = "starting"
@@ -469,7 +499,7 @@ class LWhisDictation(rumps.App):
                     audio=silence,
                     model_repo=MODELS[model_key],
                     sample_rate=SAMPLE_RATE,
-                    language=None,
+                    language=dictation_asr_language(DICTATION_LANGUAGE_ENGLISH),
                     priority=asr.ASR_PRIORITY_HIGH,
                     options={
                         "temperature": 0.0,
@@ -492,7 +522,7 @@ class LWhisDictation(rumps.App):
     def _current_initial_prompt(self):
         return build_initial_prompt(self._prompt_glossary_terms)
 
-    def _transcribe(self):
+    def _transcribe(self, *, language_mode=DICTATION_LANGUAGE_ENGLISH):
         if not self._frames:
             self._dictation_feedback.hide_processing()
             self._pending_state = "idle"
@@ -505,16 +535,27 @@ class LWhisDictation(rumps.App):
         try:
             self._log(f"[dictation] transcribe preparing frames={len(self._frames)}")
             audio = downmix_to_mono(np.concatenate(self._frames, axis=0))
-            if is_silent_audio(audio):
+            audio_metrics = dictation_audio_quality_metrics(audio, sample_rate=SAMPLE_RATE)
+            if not should_transcribe_dictation_audio(audio, sample_rate=SAMPLE_RATE):
                 self._dictation_feedback.hide_processing()
                 self._pending_state = "idle"
-                self._log("[dictation] transcribe skipped: silent audio")
+                self._log(
+                    "[dictation] transcribe skipped: insufficient speech activity "
+                    f"duration={audio_metrics['audio_duration_seconds']:.2f}s "
+                    f"rms={audio_metrics['audio_rms']:.5f} "
+                    f"peak={audio_metrics['audio_peak']:.5f} "
+                    f"active={audio_metrics['speech_activity_seconds']:.2f}s "
+                    f"ratio={audio_metrics['speech_activity_ratio']:.3f}"
+                )
                 return
             beam_available = whisper_backend.beam_search_available()
             decode_label = dictation_decode_label(beam_available=beam_available)
+            asr_language = dictation_asr_language(language_mode)
+            allowed_languages = dictation_allowed_result_languages(language_mode)
             self._log(
                 f"[dictation] transcribe starting samples={len(audio)} "
-                f"model={DICTATION_MODEL_KEY} decode={decode_label}"
+                f"model={DICTATION_MODEL_KEY} decode={decode_label} "
+                f"language_mode={language_mode} language={asr_language or 'auto'}"
             )
             if not self._dictation_model_loaded.wait(timeout=30):
                 self._pending_state = "idle"
@@ -530,6 +571,7 @@ class LWhisDictation(rumps.App):
                 transcribe_kwargs = dictation_transcribe_kwargs(
                     beam_available=beam_available,
                     initial_prompt=initial_prompt,
+                    language_mode=language_mode,
                 )
                 result = asr.transcribe(
                     dictation_transcribe_request(
@@ -537,10 +579,16 @@ class LWhisDictation(rumps.App):
                         model_repo=MODELS[DICTATION_MODEL_KEY],
                         sample_rate=SAMPLE_RATE,
                         initial_prompt=initial_prompt,
+                        language_mode=language_mode,
                     )
                 )
                 text = result.get("text", "").strip()
-                if should_keep_result(result, text=text, audio=audio):
+                if should_keep_result(
+                    result,
+                    text=text,
+                    audio=audio,
+                    allowed_languages=allowed_languages,
+                ):
                     kept = True
                     self._insert(text)
                     self._log(f"[dictation] transcribe inserted chars={len(text)}")
@@ -559,6 +607,7 @@ class LWhisDictation(rumps.App):
                     kept=kept,
                     error=error,
                     decode_label=decode_label,
+                    language_mode=language_mode,
                 )
             should_show_done = True
         finally:
@@ -586,6 +635,7 @@ class LWhisDictation(rumps.App):
         kept,
         error,
         decode_label,
+        language_mode,
     ):
         if not self._dictation_debug_capture:
             return
@@ -597,6 +647,7 @@ class LWhisDictation(rumps.App):
                 "asr_route": asr.last_transcribe_route(),
                 "backend": json_safe(whisper_backend.backend_info()),
                 "decode_label": decode_label,
+                "language_mode": language_mode,
                 "transcribe_kwargs": json_safe(transcribe_kwargs),
                 "audio_metrics": json_safe(dictation_audio_quality_metrics(audio, sample_rate=SAMPLE_RATE)),
                 "duration_seconds": len(audio) / float(SAMPLE_RATE),

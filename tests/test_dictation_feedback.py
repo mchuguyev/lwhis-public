@@ -12,6 +12,7 @@ from dictation_feedback import (
     hud_size_for_state,
     hud_style_for_state,
 )
+from dictation_language import DICTATION_LANGUAGE_ENGLISH_RUSSIAN
 
 
 class DictationFeedbackTests(unittest.TestCase):
@@ -46,7 +47,28 @@ class DictationFeedbackTests(unittest.TestCase):
         self.assertEqual(frame[0], 672.0)
 
     def test_hud_label_distinguishes_listening(self):
-        self.assertEqual(hud_label_for_state(HUD_STATE_LISTENING), "🎙 Listening...")
+        self.assertEqual(hud_label_for_state(HUD_STATE_LISTENING), "🎙 Listening... 🇺🇸")
+
+    def test_hud_label_shows_mixed_language_listening_flag(self):
+        self.assertEqual(
+            hud_label_for_state(
+                HUD_STATE_LISTENING,
+                language_mode=DICTATION_LANGUAGE_ENGLISH_RUSSIAN,
+            ),
+            "🎙 Listening... 🇺🇸🇷🇺",
+        )
+
+    def test_show_listening_passes_language_mode_to_state_request(self):
+        feedback = DictationFeedback()
+        calls = []
+        feedback._request_state = lambda state, **kwargs: calls.append((state, kwargs))
+
+        feedback.show_listening(DICTATION_LANGUAGE_ENGLISH_RUSSIAN)
+
+        self.assertEqual(
+            calls,
+            [(HUD_STATE_LISTENING, {"language_mode": DICTATION_LANGUAGE_ENGLISH_RUSSIAN})],
+        )
 
     def test_hud_label_distinguishes_transcribing(self):
         self.assertEqual(hud_label_for_state(HUD_STATE_PROCESSING), "✍️ Transcribing...")
@@ -56,14 +78,13 @@ class DictationFeedbackTests(unittest.TestCase):
 
         self.assertEqual(frame, (12.0, 3.0, 164.0, 20.0))
 
-    def test_hud_size_uses_more_compact_width_for_shorter_label(self):
+    def test_hud_size_keeps_listening_and_processing_labels_inside_panel(self):
         listening = hud_size_for_state(HUD_STATE_LISTENING)
         processing = hud_size_for_state(HUD_STATE_PROCESSING)
 
         self.assertEqual(listening[1], 30.0)
         self.assertEqual(processing[1], 30.0)
-        self.assertLess(listening[0], processing[0])
-        self.assertLess(listening[0], 188.0)
+        self.assertLessEqual(listening[0], 188.0)
         self.assertLessEqual(processing[0], 188.0)
 
     def test_hud_style_includes_base_and_pulse_colors(self):

@@ -2,6 +2,8 @@ import json
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import patch
+from urllib import error
 
 import numpy as np
 
@@ -51,6 +53,27 @@ class ASRClientTests(unittest.TestCase):
 
         self.assertIn("HTTP 500", str(raised.exception))
 
+    def test_client_closes_http_error_response(self):
+        from asr_client import ASRClient, ASRClientError
+
+        body = _CloseTrackingBody()
+        http_error = error.HTTPError(
+            "http://127.0.0.1:1/v1/transcribe",
+            500,
+            "server error",
+            {},
+            body,
+        )
+
+        with patch("asr_client.request.urlopen", side_effect=http_error):
+            with self.assertRaises(ASRClientError) as raised:
+                ASRClient("http://127.0.0.1:1").transcribe(
+                    TranscribeRequest(audio="/tmp/audio.wav", model_repo="repo")
+                )
+
+        self.assertIn("HTTP 500", str(raised.exception))
+        self.assertTrue(body.closed_by_client)
+
 
 class _Handler(BaseHTTPRequestHandler):
     callback = None
@@ -69,6 +92,14 @@ class _Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         return
+
+
+class _CloseTrackingBody:
+    def __init__(self):
+        self.closed_by_client = False
+
+    def close(self):
+        self.closed_by_client = True
 
 
 class _fake_server:
