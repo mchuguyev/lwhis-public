@@ -33,7 +33,11 @@ from audio_feedback import (
     AUDIO_CUE_DICTATION_START,
     play_audio_cue,
 )
-from dictation_capture import append_chunk_after_capture_ready, close_stream_best_effort
+from dictation_capture import (
+    append_chunk_after_capture_ready,
+    release_stream_async,
+    release_stream_best_effort,
+)
 from dictation_debug import (
     DICTATION_DEBUG_SETTINGS_KEY,
     DICTATION_DEBUG_USER_SET_SETTINGS_KEY,
@@ -96,6 +100,8 @@ HOLD_THRESHOLD = 0.3
 DICTATION_RECORDING_MAX_SECONDS = 180.0
 DICTATION_KEY_STATE_GRACE_SECONDS = 0.75
 DICTATION_KEY_RELEASE_CONFIRM_SECONDS = 0.2
+DICTATION_STREAM_ABORT_TIMEOUT_SECONDS = 0.5
+DICTATION_STREAM_CLOSE_TIMEOUT_SECONDS = 1.0
 
 
 class LWhisDictation(rumps.App):
@@ -117,6 +123,9 @@ class LWhisDictation(rumps.App):
         self._dictation_recording_started_at = None
         self._dictation_physical_key_seen_down = False
         self._dictation_physical_key_up_since = None
+        self._dictation_stream = None
+        self._dictation_stream_release_ids = set()
+        self._dictation_stream_lock = threading.Lock()
         self._dictation_language_mode = DICTATION_LANGUAGE_ENGLISH
         self._dictation_shift_fallback = False
         self._processing = False
@@ -357,6 +366,9 @@ class LWhisDictation(rumps.App):
             flags = int(event.modifierFlags())
             cmd_held = bool(flags & command_mask)
             if cmd_held and self._cmd_down_time is None:
+                if self._dictation_thread and self._dictation_thread.is_alive():
+                    self._force_stop_dictation_capture("right-command re-press")
+                    return
                 self._cmd_down_time = time.time()
                 self._dictation_shift_fallback = bool(flags & shift_mask)
                 self._hold_timer = threading.Timer(HOLD_THRESHOLD, self._maybe_start)
@@ -368,9 +380,66 @@ class LWhisDictation(rumps.App):
                     self._hold_timer.cancel()
                     self._hold_timer = None
                 if self._recording:
-                    self._recording = False
+                    self._force_stop_dictation_capture("right-command release")
 
         NSEvent.addGlobalMonitorForEventsMatchingMask_handler_(NSFlagsChangedMask, handler)
+
+    def _force_stop_dictation_capture(self, reason):
+        thread_active = self._dictation_thread is not None and self._dictation_thread.is_alive()
+        if not (self._recording or self._pending_state == "recording" or thread_active):
+            return False
+        self._recording = False
+        if self._pending_state == "recording":
+            self._pending_state = "idle"
+            self._dictation_feedback.hide_processing()
+        self._log(f"[dictation] force stop requested: {reason}")
+        self._schedule_active_dictation_stream_release(reason)
+        return True
+
+    def _mark_dictation_stream_release_started(self, stream):
+        stream_id = id(stream)
+        with self._dictation_stream_lock:
+            if stream_id in self._dictation_stream_release_ids:
+                return False
+            self._dictation_stream_release_ids.add(stream_id)
+            return True
+
+    def _mark_dictation_stream_release_finished(self, stream):
+        stream_id = id(stream)
+        with self._dictation_stream_lock:
+            self._dictation_stream_release_ids.discard(stream_id)
+            if self._dictation_stream is stream:
+                self._dictation_stream = None
+
+    def _clear_active_dictation_stream(self, stream):
+        with self._dictation_stream_lock:
+            if self._dictation_stream is stream:
+                self._dictation_stream = None
+
+    def _schedule_active_dictation_stream_release(self, reason):
+        with self._dictation_stream_lock:
+            stream = self._dictation_stream
+        if stream is None:
+            return False
+        if not self._mark_dictation_stream_release_started(stream):
+            return False
+        self._log(f"[dictation] scheduling async stream release: {reason}")
+
+        def on_finished(ok):
+            self._mark_dictation_stream_release_finished(stream)
+            self._log(
+                "[dictation] async stream release finished "
+                f"ok={bool(ok)} reason={reason}"
+            )
+
+        release_stream_async(
+            stream,
+            log=lambda message: self._log(f"[dictation] {message}"),
+            abort_timeout_seconds=DICTATION_STREAM_ABORT_TIMEOUT_SECONDS,
+            close_timeout_seconds=DICTATION_STREAM_CLOSE_TIMEOUT_SECONDS,
+            on_finished=on_finished,
+        )
+        return True
 
     def _maybe_start(self):
         if self._processing or self._cmd_down_time is None:
@@ -409,8 +478,13 @@ class LWhisDictation(rumps.App):
                     kwargs["device"] = self._dictation_input_index
                 except Exception:
                     kwargs = dict(samplerate=SAMPLE_RATE, channels=1, dtype="float32")
+            self._log("[dictation] opening input stream")
             stream = sd.InputStream(**kwargs)
+            with self._dictation_stream_lock:
+                self._dictation_stream = stream
+            self._log("[dictation] starting input stream")
             stream.start()
+            self._log("[dictation] input stream started")
             started = time.monotonic()
             self._dictation_recording_started_at = started
             if not self._recording:
@@ -461,24 +535,32 @@ class LWhisDictation(rumps.App):
                     block_size=512,
                     capture_ready=capture_started,
                     on_capture_ready=announce_capture_ready,
+                    on_wait=lambda: time.sleep(0.01),
                 )
         except Exception as e:
             print(f"[record] {e}")
             self._log(f"[dictation] capture failed: {e}")
             self._recording = False
         finally:
-            if stream is not None:
-                close_stream_best_effort(
-                    stream,
-                    log=lambda message: self._log(f"[dictation] {message}"),
-                )
             self._recording = False
+            if self._pending_state == "recording":
+                self._pending_state = "idle"
+                self._dictation_feedback.hide_processing()
+            if capture_started:
+                play_audio_cue(AUDIO_CUE_DICTATION_END)
+            self._clear_active_dictation_stream(stream)
             self._dictation_recording_started_at = None
             self._dictation_physical_key_seen_down = False
             self._dictation_physical_key_up_since = None
             self._restore_audio_duck()
-            if capture_started:
-                play_audio_cue(AUDIO_CUE_DICTATION_END)
+            if stream is not None and self._mark_dictation_stream_release_started(stream):
+                release_stream_best_effort(
+                    stream,
+                    log=lambda message: self._log(f"[dictation] {message}"),
+                    abort_timeout_seconds=DICTATION_STREAM_ABORT_TIMEOUT_SECONDS,
+                    close_timeout_seconds=DICTATION_STREAM_CLOSE_TIMEOUT_SECONDS,
+                )
+                self._mark_dictation_stream_release_finished(stream)
             self._log(f"[dictation] capture finished frames={len(self._frames)}")
         self._transcribe(language_mode=language_mode)
 

@@ -49,6 +49,17 @@ venv/bin/python tools/check_shared_drift.py
 
 If the changed behavior should stay shared, sync the sibling copy in the same task. If the divergence is intentional, document it in the commit message.
 
+## Public Snapshot Publishing
+
+Keep the public repository `mchuguyev/lwhis-public` in mind when work reaches
+a verified, useful state.
+
+When local Dictation changes are committed, tested, public-audited, and likely
+worth sharing, offer to publish a public-safe snapshot to `lwhis-public`.
+Use a snapshot commit on top of the public repository history rather than
+exposing private repository history. Do not push to the public repository
+without explicit user confirmation.
+
 ## Documentation Language
 
 Keep repository documentation, setup instructions, comments, test fixtures, and user-facing strings in English. Do not add Cyrillic text to tracked files.
