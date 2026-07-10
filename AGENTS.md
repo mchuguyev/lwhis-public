@@ -60,6 +60,18 @@ Use a snapshot commit on top of the public repository history rather than
 exposing private repository history. Do not push to the public repository
 without explicit user confirmation.
 
+After every successful local Dictation commit, run:
+
+```bash
+./scripts/post_commit_check.sh
+```
+
+Before the final response, include one explicit line:
+
+- `Public snapshot: offered`
+- `Public snapshot: not offered (<reason>)`
+- `Public snapshot: blocked (<reason>)`
+
 ## Documentation Language
 
 Keep repository documentation, setup instructions, comments, test fixtures, and user-facing strings in English. Do not add Cyrillic text to tracked files.

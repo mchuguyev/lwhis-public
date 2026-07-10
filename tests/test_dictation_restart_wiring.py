@@ -1,0 +1,96 @@
+import ast
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class DictationRestartWiringTests(unittest.TestCase):
+    def test_menu_exposes_restart_action_before_quit(self):
+        source = (ROOT / "dictation_app.py").read_text()
+
+        restart_index = source.index('rumps.MenuItem("Restart LWhis", callback=self._on_restart)')
+        quit_index = source.index('rumps.MenuItem("Quit", callback=lambda _: rumps.quit_application())')
+        self.assertLess(restart_index, quit_index)
+
+    def test_menu_restart_callback_requests_menu_restart(self):
+        source = (ROOT / "dictation_app.py").read_text()
+        tree = ast.parse(source)
+        callback = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "_on_restart"
+        )
+        calls = [
+            node for node in ast.walk(callback)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "_restart_application"
+        ]
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].args[0].value, "menu")
+
+    def test_hotkey_routes_option_right_command_to_restart(self):
+        source = (ROOT / "dictation_app.py").read_text()
+
+        self.assertIn("restart_modifier_hotkey_pressed(", source)
+        self.assertIn('self._restart_application("right-command-option")', source)
+
+    def test_restart_uses_delayed_relaunch_before_quitting(self):
+        source = (ROOT / "dictation_app.py").read_text()
+
+        self.assertIn("relaunch_command_for_process(", source)
+        self.assertIn("delayed_relaunch_helper_command(", source)
+        self.assertIn("subprocess.Popen(", source)
+        self.assertIn("rumps.quit_application", source)
+
+    def test_restart_suppresses_transcription_after_capture_unwinds(self):
+        source = (ROOT / "dictation_app.py").read_text()
+
+        self.assertIn("transcribe skipped: restarting", source)
+
+    def test_restart_keeps_first_message_readable_before_quit(self):
+        source = (ROOT / "dictation_app.py").read_text()
+
+        self.assertIn("RESTART_QUIT_DELAY_SECONDS = 1.0", source)
+
+    def test_restart_hud_window_is_carried_across_relaunch(self):
+        source = (ROOT / "dictation_app.py").read_text()
+
+        self.assertIn("RESTART_MARKER_FILE", source)
+        self.assertIn("write_restart_marker(", source)
+        self.assertIn("restart_marker_remaining_seconds(", source)
+        self.assertIn("_show_pending_restart_hud(", source)
+
+    def test_startup_shows_loading_hud_until_warmup_finishes(self):
+        source = (ROOT / "dictation_app.py").read_text()
+
+        self.assertIn("self._startup_loading = True", source)
+        self.assertIn("self._restart_hud_active = False", source)
+        self.assertIn("_show_startup_loading_hud(", source)
+        self.assertIn("self._dictation_feedback.show_loading()", source)
+        self.assertIn("self._startup_loading = False", source)
+
+    def test_warmup_cleanup_only_hides_startup_loading_state(self):
+        source = (ROOT / "dictation_app.py").read_text()
+
+        self.assertIn('self._pending_state == "loading"', source)
+
+    def test_restart_hud_hands_off_to_loading_when_warmup_is_still_running(self):
+        source = (ROOT / "dictation_app.py").read_text()
+
+        self.assertIn("_finish_restart_hud", source)
+        self.assertIn("if self._startup_loading:", source)
+        self.assertIn("self._show_startup_loading_hud()", source)
+
+    def test_dictation_menu_can_copy_last_dictation(self):
+        source = (ROOT / "dictation_app.py").read_text()
+
+        self.assertIn('rumps.MenuItem("Copy Last Dictation", callback=self._on_copy_last_dictation)', source)
+        self.assertIn("self._last_dictation_text = text", source)
+        self.assertIn("copy_text_to_clipboard(", source)
+
+
+if __name__ == "__main__":
+    unittest.main()

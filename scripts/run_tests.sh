@@ -9,6 +9,6 @@ venv/bin/python -m py_compile \
   app_dictation.py dictation_app.py app_paths.py app_settings.py \
   asr.py asr_client.py asr_server.py asr_server_process.py asr_transport.py \
   audio_capture.py audio_duck.py audio_feedback.py audio_mix.py \
-  dictation_capture.py dictation_debug.py dictation_feedback.py dictation_quality.py \
+  dictation_capture.py dictation_debug.py dictation_feedback.py dictation_quality.py dictation_restart.py \
   input_devices.py keyboard_state.py pasteboard.py whisper_backend.py
 venv/bin/python tools/check_shared_drift.py

@@ -49,6 +49,16 @@ class AppModeTests(unittest.TestCase):
         self.assertEqual(status_title_for_app_mode(APP_MODE_DICTATION, "recording"), "🎙")
         self.assertEqual(status_title_for_app_mode(APP_MODE_DICTATION, "processing"), "✍️")
 
+    def test_dictation_restarting_uses_activity_menu_bar_title(self):
+        from app_mode import APP_MODE_DICTATION, status_title_for_app_mode
+
+        self.assertEqual(status_title_for_app_mode(APP_MODE_DICTATION, "restarting"), "🔄")
+
+    def test_dictation_loading_uses_startup_menu_bar_title(self):
+        from app_mode import APP_MODE_DICTATION, status_title_for_app_mode
+
+        self.assertEqual(status_title_for_app_mode(APP_MODE_DICTATION, "loading"), "◌")
+
 
 if __name__ == "__main__":
     unittest.main()

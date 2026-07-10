@@ -16,9 +16,13 @@ HUD_PULSE_INTERVAL_SECONDS = 0.05
 HUD_PULSE_STEPS = 32
 HUD_STATE_LISTENING = "listening"
 HUD_STATE_PROCESSING = "processing"
+HUD_STATE_RESTARTING = "restarting"
+HUD_STATE_LOADING = "loading"
 HUD_LABELS = {
     HUD_STATE_LISTENING: "🎙 Listening...",
     HUD_STATE_PROCESSING: "✍️ Transcribing...",
+    HUD_STATE_RESTARTING: "🎙 Restarting...",
+    HUD_STATE_LOADING: "🎙 Loading...",
 }
 HUD_STYLES = {
     HUD_STATE_LISTENING: {
@@ -32,6 +36,18 @@ HUD_STYLES = {
         "background_pulse": (0.48, 0.34, 0.72, 0.97),
         "border": (0.64, 0.50, 0.92, 0.72),
         "border_pulse": (0.88, 0.76, 1.00, 0.98),
+    },
+    HUD_STATE_RESTARTING: {
+        "background": (0.58, 0.34, 0.03, 0.94),
+        "background_pulse": (0.82, 0.49, 0.08, 0.97),
+        "border": (1.00, 0.73, 0.23, 0.78),
+        "border_pulse": (1.00, 0.89, 0.48, 0.98),
+    },
+    HUD_STATE_LOADING: {
+        "background": (0.08, 0.30, 0.20, 0.94),
+        "background_pulse": (0.13, 0.44, 0.30, 0.96),
+        "border": (0.32, 0.70, 0.50, 0.72),
+        "border_pulse": (0.62, 0.92, 0.72, 0.95),
     },
 }
 
@@ -163,6 +179,12 @@ class DictationFeedback:
 
     def show_processing(self):
         self._request_state(HUD_STATE_PROCESSING)
+
+    def show_restarting(self):
+        self._request_state(HUD_STATE_RESTARTING)
+
+    def show_loading(self):
+        self._request_state(HUD_STATE_LOADING)
 
     def hide_processing(self):
         self._request_state(None)

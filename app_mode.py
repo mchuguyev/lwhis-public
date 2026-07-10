@@ -12,10 +12,12 @@ APP_MODE_LIVE = "live"
 
 _DEFAULT_STATUS_TITLES = {
     "starting": "◌",
+    "loading": "◌",
     "idle": "🎙",
     "recording": "🎙",
     "processing": "🔄",
     "done": "✅",
+    "restarting": "🔄",
 }
 
 _DICTATION_STATUS_TITLES = {
@@ -25,6 +27,7 @@ _DICTATION_STATUS_TITLES = {
 
 _LIVE_STATUS_TITLES = {
     "starting": "📝",
+    "loading": "📝",
     "idle": "📝",
     "recording": "📝",
     "processing": "📝",

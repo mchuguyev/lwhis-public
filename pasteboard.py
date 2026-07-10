@@ -4,7 +4,7 @@ import time
 
 
 CLIPBOARD_SETTLE_SECONDS = 0.08
-PASTE_RESTORE_DELAY_SECONDS = 0.5
+PASTE_COMPLETION_WAIT_SECONDS = 0.5
 VIRTUAL_KEY_V = 9
 CG_HID_EVENT_TAP = 0
 CG_EVENT_FLAG_MASK_COMMAND = 1 << 20
@@ -186,11 +186,61 @@ def _as_text(value):
     return str(value)
 
 
-def _restore_clipboard(old_clipboard, run):
+def copy_text_to_clipboard(text, run=subprocess.run, log=None):
     try:
-        run(["pbcopy"], input=old_clipboard, check=True)
+        run(["pbcopy"], input=text.encode(), check=True)
+        return True
+    except Exception as exc:
+        if log:
+            log(f"[insert] clipboard copy failed: {_as_text(exc)}")
+        return False
+
+
+def _general_pasteboard():
+    from AppKit import NSPasteboard
+
+    return NSPasteboard.generalPasteboard()
+
+
+def _new_pasteboard_item():
+    from AppKit import NSPasteboardItem
+
+    return NSPasteboardItem.alloc().init()
+
+
+def pasteboard_snapshot(*, pasteboard=None):
+    pasteboard = pasteboard or _general_pasteboard()
+    snapshot = []
+    for item in pasteboard.pasteboardItems() or []:
+        payload = []
+        for type_name in item.types() or []:
+            data = item.dataForType_(type_name)
+            if data is not None:
+                payload.append((str(type_name), data))
+        if payload:
+            snapshot.append(tuple(payload))
+    return tuple(snapshot)
+
+
+def restore_pasteboard_snapshot(snapshot, *, pasteboard=None, item_factory=None):
+    pasteboard = pasteboard or _general_pasteboard()
+    item_factory = item_factory or _new_pasteboard_item
+    try:
+        pasteboard.clearContents()
+        restored_items = []
+        for payload in snapshot or ():
+            item = item_factory()
+            wrote_type = False
+            for type_name, data in payload:
+                if item.setData_forType_(data, type_name):
+                    wrote_type = True
+            if wrote_type:
+                restored_items.append(item)
+        if not restored_items:
+            return True
+        return bool(pasteboard.writeObjects_(restored_items))
     except Exception:
-        pass
+        return False
 
 
 def paste_text(
@@ -201,6 +251,8 @@ def paste_text(
     is_accessibility_trusted=is_accessibility_trusted,
     request_accessibility=request_accessibility_permission,
     post_paste_shortcut=post_paste_shortcut,
+    snapshot_clipboard=pasteboard_snapshot,
+    restore_clipboard=restore_pasteboard_snapshot,
 ):
     def note(message):
         if log:
@@ -211,21 +263,25 @@ def paste_text(
         note("[insert] accessibility permission is missing; clipboard was not changed")
         return False
 
-    old_clipboard = run(["pbpaste"], capture_output=True).stdout
+    original_clipboard = snapshot_clipboard()
     copied_new_text = False
     try:
-        run(["pbcopy"], input=text.encode(), check=True)
+        if not copy_text_to_clipboard(text, run, note):
+            return False
         copied_new_text = True
         sleep(CLIPBOARD_SETTLE_SECONDS)
         if not post_paste_shortcut():
-            note("[insert] paste shortcut could not be posted")
-            _restore_clipboard(old_clipboard, run)
+            restore_clipboard(original_clipboard)
+            note("[insert] paste shortcut could not be posted; clipboard restored")
             return False
-        sleep(PASTE_RESTORE_DELAY_SECONDS)
-        _restore_clipboard(old_clipboard, run)
+        sleep(PASTE_COMPLETION_WAIT_SECONDS)
+        if restore_clipboard(original_clipboard):
+            note("[insert] paste shortcut posted; clipboard restored")
+        else:
+            note("[insert] paste shortcut posted; clipboard restore failed")
         return True
     except Exception as exc:
         if copied_new_text:
-            _restore_clipboard(old_clipboard, run)
-        note(f"[insert] paste failed: {_as_text(exc)}")
+            restore_clipboard(original_clipboard)
+        note(f"[insert] paste failed; clipboard restore attempted: {_as_text(exc)}")
         return False

@@ -14,7 +14,7 @@ DICTATION_DECODE_MODE = LIVE_DECODE_BEAM_3
 def dictation_transcribe_options():
     return {
         "temperature": 0.0,
-        "condition_on_previous_text": False,
+        "condition_on_previous_text": True,
         "no_speech_threshold": 0.65,
         "hallucination_silence_threshold": 1.0,
     }
@@ -57,7 +57,7 @@ def dictation_transcribe_kwargs(
     kwargs = {
         "language": dictation_asr_language(language_mode),
         "temperature": 0.0,
-        "condition_on_previous_text": False,
+        "condition_on_previous_text": True,
         "initial_prompt": initial_prompt,
         "no_speech_threshold": 0.65,
         "hallucination_silence_threshold": 1.0,

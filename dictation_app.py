@@ -18,6 +18,7 @@ from app_locks import AppLockError, acquire_lock_files
 from app_mode import APP_MODE_DICTATION, app_mode_config, status_title_for_app_mode
 from app_paths import dictation_logs_dir, dictation_runtime_dir, dictation_settings_dir
 from app_settings import load_app_settings, save_app_settings
+from appkit_ui import on_main_thread
 from asr_models import MODELS
 from asr_prompt import build_initial_prompt, normalize_glossary
 from asr_result_filter import should_keep_result
@@ -61,6 +62,13 @@ from dictation_quality import (
     dictation_transcribe_request,
     should_transcribe_dictation_audio,
 )
+from dictation_restart import (
+    delayed_relaunch_helper_command,
+    relaunch_command_for_process,
+    restart_marker_remaining_seconds,
+    restart_modifier_hotkey_pressed,
+    write_restart_marker,
+)
 from input_devices import (
     default_dictation_input_index,
     input_device_name,
@@ -68,6 +76,7 @@ from input_devices import (
 )
 from keyboard_state import (
     COMMAND_KEY_CODES,
+    OPTION_KEY_CODES,
     RIGHT_COMMAND_KEY_CODE,
     SHIFT_KEY_CODES,
     any_key_is_pressed,
@@ -75,6 +84,7 @@ from keyboard_state import (
 )
 from pasteboard import (
     accessibility_permission_alert,
+    copy_text_to_clipboard,
     open_accessibility_settings,
     paste_text,
     request_accessibility_permission,
@@ -94,6 +104,7 @@ APP_LOG_DIR = dictation_logs_dir()
 APP_RUNTIME_DIR = dictation_runtime_dir()
 LOG_FILE = APP_LOG_DIR / "lwhis.log"
 AUDIO_STATE_FILE = APP_RUNTIME_DIR / "audio_duck_state.json"
+RESTART_MARKER_FILE = APP_RUNTIME_DIR / "restart_hud.json"
 
 SAMPLE_RATE = 16000
 HOLD_THRESHOLD = 0.3
@@ -102,6 +113,7 @@ DICTATION_KEY_STATE_GRACE_SECONDS = 0.75
 DICTATION_KEY_RELEASE_CONFIRM_SECONDS = 0.2
 DICTATION_STREAM_ABORT_TIMEOUT_SECONDS = 0.5
 DICTATION_STREAM_CLOSE_TIMEOUT_SECONDS = 1.0
+RESTART_QUIT_DELAY_SECONDS = 1.0
 
 
 class LWhisDictation(rumps.App):
@@ -135,6 +147,10 @@ class LWhisDictation(rumps.App):
         self._dictation_model_loaded = threading.Event()
         self._cmd_down_time = None
         self._hold_timer = None
+        self._restart_requested = False
+        self._startup_loading = True
+        self._restart_hud_active = False
+        self._last_dictation_text = ""
         self._audio_ducker = AudioDucker(
             state_path=AUDIO_STATE_FILE,
             log=self._log,
@@ -153,6 +169,8 @@ class LWhisDictation(rumps.App):
         self._save_settings()
         self._restore_pending_audio_duck()
         self._setup_state_timer()
+        self._show_startup_loading_hud()
+        self._show_pending_restart_hud()
         self._setup_key_monitor()
         self._setup_paste_permission()
         threading.Thread(target=self._warm_up, daemon=True).start()
@@ -270,6 +288,7 @@ class LWhisDictation(rumps.App):
             self._make_dictation_menu(input_devices),
             None,
             rumps.MenuItem("Accessibility Permission", callback=self._on_paste_permission),
+            rumps.MenuItem("Restart LWhis", callback=self._on_restart),
             rumps.MenuItem("Quit", callback=lambda _: rumps.quit_application()),
         ]
         return items
@@ -309,6 +328,7 @@ class LWhisDictation(rumps.App):
             self._make_submenu("Audio During Dictation", audio_items),
             rumps.MenuItem(debug_label, callback=self._on_dictation_debug_toggle),
             rumps.MenuItem("Reveal Debug Folder", callback=self._on_dictation_debug_reveal),
+            rumps.MenuItem("Copy Last Dictation", callback=self._on_copy_last_dictation),
         ])
 
     def _refresh_menu(self):
@@ -340,8 +360,58 @@ class LWhisDictation(rumps.App):
         self._save_settings()
         self._refresh_menu()
 
+    def _on_copy_last_dictation(self, _):
+        if not self._last_dictation_text:
+            try:
+                rumps.notification(
+                    self._app_mode.app_name,
+                    "No dictation to copy",
+                    "There is no saved dictation in this app session.",
+                )
+            except Exception:
+                pass
+            return
+        if copy_text_to_clipboard(self._last_dictation_text, log=self._log):
+            try:
+                rumps.notification(
+                    self._app_mode.app_name,
+                    "Dictation copied",
+                    "Last dictation is on the clipboard.",
+                )
+            except Exception:
+                pass
+
+    def _on_restart(self, _):
+        self._restart_application("menu")
+
     def _setup_state_timer(self):
         rumps.Timer(self._poll_state, 0.1).start()
+
+    def _show_startup_loading_hud(self):
+        if self._restart_hud_active:
+            return False
+        self._pending_state = "loading"
+        self._dictation_feedback.show_loading()
+        return True
+
+    def _finish_restart_hud(self):
+        self._restart_hud_active = False
+        if self._startup_loading:
+            self._show_startup_loading_hud()
+            return
+        self._dictation_feedback.hide_processing()
+        if self._pending_state == "restarting":
+            self._pending_state = "idle"
+
+    def _show_pending_restart_hud(self):
+        remaining_seconds = restart_marker_remaining_seconds(RESTART_MARKER_FILE)
+        if remaining_seconds <= 0.0:
+            return False
+        self._restart_hud_active = True
+        self._pending_state = "restarting"
+        self._dictation_feedback.show_restarting()
+        threading.Timer(remaining_seconds, self._finish_restart_hud).start()
+        return True
 
     def _poll_state(self, _):
         state = self._pending_state
@@ -353,17 +423,36 @@ class LWhisDictation(rumps.App):
         from AppKit import NSEvent
         NSFlagsChangedMask = 1 << 12
         try:
-            from AppKit import NSEventModifierFlagCommand, NSEventModifierFlagShift
+            from AppKit import (
+                NSEventModifierFlagCommand,
+                NSEventModifierFlagOption,
+                NSEventModifierFlagShift,
+            )
             command_mask = int(NSEventModifierFlagCommand)
+            option_mask = int(NSEventModifierFlagOption)
             shift_mask = int(NSEventModifierFlagShift)
         except Exception:
             command_mask = 1 << 20
+            option_mask = 1 << 19
             shift_mask = 1 << 17
 
         def handler(event):
-            if event.keyCode() != RIGHT_COMMAND_KEY_CODE:
-                return
+            key_code = int(event.keyCode())
             flags = int(event.modifierFlags())
+            right_command_down = None
+            if key_code in OPTION_KEY_CODES:
+                right_command_down = any_key_is_pressed((RIGHT_COMMAND_KEY_CODE,))
+            if restart_modifier_hotkey_pressed(
+                key_code,
+                flags,
+                command_mask=command_mask,
+                option_mask=option_mask,
+                right_command_down=right_command_down,
+            ):
+                self._restart_application("right-command-option")
+                return
+            if key_code != RIGHT_COMMAND_KEY_CODE:
+                return
             cmd_held = bool(flags & command_mask)
             if cmd_held and self._cmd_down_time is None:
                 if self._dictation_thread and self._dictation_thread.is_alive():
@@ -383,6 +472,48 @@ class LWhisDictation(rumps.App):
                     self._force_stop_dictation_capture("right-command release")
 
         NSEvent.addGlobalMonitorForEventsMatchingMask_handler_(NSFlagsChangedMask, handler)
+
+    def _schedule_relaunch(self):
+        command = relaunch_command_for_process()
+        helper_command = delayed_relaunch_helper_command(command)
+        subprocess.Popen(
+            helper_command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            start_new_session=True,
+        )
+
+    def _restart_application(self, reason):
+        if self._restart_requested:
+            return False
+        self._restart_requested = True
+        if self._hold_timer:
+            self._hold_timer.cancel()
+            self._hold_timer = None
+        self._cmd_down_time = None
+        self._dictation_shift_fallback = False
+        self._recording = False
+        self._pending_state = "restarting"
+        self._dictation_feedback.show_restarting()
+        self._log(f"[dictation] restart requested: {reason}")
+        self._schedule_active_dictation_stream_release(f"restart: {reason}")
+        self._restore_audio_duck()
+        try:
+            write_restart_marker(RESTART_MARKER_FILE)
+            self._schedule_relaunch()
+        except Exception as exc:
+            self._restart_requested = False
+            self._pending_state = "idle"
+            self._dictation_feedback.hide_processing()
+            self._log(f"[dictation] restart failed: {exc}")
+            return False
+        threading.Timer(
+            RESTART_QUIT_DELAY_SECONDS,
+            lambda: on_main_thread(rumps.quit_application),
+        ).start()
+        return True
 
     def _force_stop_dictation_capture(self, reason):
         thread_active = self._dictation_thread is not None and self._dictation_thread.is_alive()
@@ -562,14 +693,22 @@ class LWhisDictation(rumps.App):
                 )
                 self._mark_dictation_stream_release_finished(stream)
             self._log(f"[dictation] capture finished frames={len(self._frames)}")
+        if self._restart_requested:
+            self._frames = []
+            self._log("[dictation] transcribe skipped: restarting")
+            return
         self._transcribe(language_mode=language_mode)
 
     def _warm_up(self):
-        self._pending_state = "starting"
-        if self._warm_up_model(DICTATION_MODEL_KEY):
-            self._dictation_model_loaded.set()
-            self._pending_state = "idle"
-        os.environ["HF_HUB_OFFLINE"] = "1"
+        try:
+            if self._warm_up_model(DICTATION_MODEL_KEY):
+                self._dictation_model_loaded.set()
+        finally:
+            self._startup_loading = False
+            if not self._restart_hud_active and self._pending_state == "loading":
+                self._dictation_feedback.hide_processing()
+                self._pending_state = "idle"
+            os.environ["HF_HUB_OFFLINE"] = "1"
 
     def _warm_up_model(self, model_key):
         silence = np.zeros(SAMPLE_RATE, dtype=np.float32)
@@ -753,13 +892,14 @@ class LWhisDictation(rumps.App):
             self._log(f"[dictation] debug capture failed: {exc}")
 
     def _insert(self, text):
+        self._last_dictation_text = text
         ok = paste_text(text, log=self._log)
         if not ok:
             try:
                 rumps.notification(
                     self._app_mode.app_name,
                     "Paste failed",
-                    "Enable Accessibility for LWhis or Python. Clipboard was restored.",
+                    "Dictation was left on the clipboard. Paste manually when your text field is focused.",
                 )
             except Exception:
                 pass

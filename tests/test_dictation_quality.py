@@ -18,14 +18,14 @@ class DictationQualityTests(unittest.TestCase):
     def test_dictation_uses_default_full_quality_model(self):
         self.assertEqual(DICTATION_MODEL_KEY, DEFAULT_MODEL_KEY)
 
-    def test_dictation_uses_beam_3_when_available(self):
+    def test_dictation_uses_long_form_context_with_beam_3_when_available(self):
         kwargs = dictation_transcribe_kwargs(beam_available=True)
 
         self.assertEqual(kwargs["beam_size"], 3)
         self.assertEqual(kwargs["temperature"], 0.0)
         self.assertIsNone(kwargs["initial_prompt"])
         self.assertEqual(kwargs["language"], "en")
-        self.assertFalse(kwargs["condition_on_previous_text"])
+        self.assertTrue(kwargs["condition_on_previous_text"])
         self.assertEqual(dictation_decode_label(beam_available=True), "Beam 3")
 
     def test_dictation_uses_supplied_active_glossary_prompt(self):
@@ -65,7 +65,7 @@ class DictationQualityTests(unittest.TestCase):
         self.assertEqual(request.initial_prompt, "ASR glossary: Claude Code.")
         self.assertEqual(request.priority, ASR_PRIORITY_HIGH)
         self.assertEqual(request.options["temperature"], 0.0)
-        self.assertFalse(request.options["condition_on_previous_text"])
+        self.assertTrue(request.options["condition_on_previous_text"])
         self.assertNotIn("beam_size", request.options)
 
     def test_dictation_builds_mixed_language_asr_request(self):
