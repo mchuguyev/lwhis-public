@@ -10,8 +10,8 @@ class DictationRestartWiringTests(unittest.TestCase):
     def test_menu_exposes_restart_action_before_quit(self):
         source = (ROOT / "dictation_app.py").read_text()
 
-        restart_index = source.index('rumps.MenuItem("Restart LWhis", callback=self._on_restart)')
-        quit_index = source.index('rumps.MenuItem("Quit", callback=lambda _: rumps.quit_application())')
+        restart_index = source.index('rumps.MenuItem("🔄 Restart LWhis", callback=self._on_restart)')
+        quit_index = source.index('rumps.MenuItem("⏻ Quit", callback=lambda _: rumps.quit_application())')
         self.assertLess(restart_index, quit_index)
 
     def test_menu_restart_callback_requests_menu_restart(self):
@@ -84,12 +84,29 @@ class DictationRestartWiringTests(unittest.TestCase):
         self.assertIn("if self._startup_loading:", source)
         self.assertIn("self._show_startup_loading_hud()", source)
 
-    def test_dictation_menu_can_copy_last_dictation(self):
+    def test_top_level_menu_can_copy_last_dictation(self):
         source = (ROOT / "dictation_app.py").read_text()
 
-        self.assertIn('rumps.MenuItem("Copy Last Dictation", callback=self._on_copy_last_dictation)', source)
+        copy_item = 'rumps.MenuItem("📋 Copy Last Dictation", callback=self._on_copy_last_dictation)'
+        self.assertEqual(source.count(copy_item), 1)
+        dictation_menu_index = source.index("self._make_dictation_menu(input_devices)")
+        copy_index = source.index(copy_item)
+        accessibility_index = source.index(
+            'rumps.MenuItem("🔐 Accessibility Permission", callback=self._on_paste_permission)'
+        )
+        self.assertLess(dictation_menu_index, copy_index)
+        self.assertLess(copy_index, accessibility_index)
         self.assertIn("self._last_dictation_text = text", source)
         self.assertIn("copy_text_to_clipboard(", source)
+        self.assertIn("copied_dictation_notification_message(", source)
+
+    def test_restart_releases_lock_before_quitting(self):
+        source = (ROOT / "dictation_app.py").read_text()
+
+        self.assertIn("_quit_after_restart", source)
+        self.assertIn("_release_app_locks()", source)
+        self.assertIn("delayed_relaunch_helper_command(", source)
+        self.assertIn("wait_pid=os.getpid()", source)
 
 
 if __name__ == "__main__":

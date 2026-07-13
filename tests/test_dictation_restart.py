@@ -6,6 +6,7 @@ from pathlib import Path
 from dictation_restart import (
     RESTART_HUD_VISIBLE_SECONDS,
     RESTART_RELAUNCH_DELAY_SECONDS,
+    RESTART_RELAUNCH_WAIT_TIMEOUT_SECONDS,
     app_bundle_path_for_executable,
     delayed_relaunch_helper_command,
     relaunch_command_for_process,
@@ -48,18 +49,24 @@ class DictationRestartTests(unittest.TestCase):
             ["open", "-n", "/Applications/LWhis Dictation.app"],
             helper_executable="/repo/venv/bin/python",
             delay_seconds=1.25,
+            wait_pid=1234,
+            wait_timeout_seconds=8.0,
         )
 
         self.assertEqual(command[0], "/repo/venv/bin/python")
         self.assertEqual(command[1], "-c")
         self.assertEqual(json.loads(command[3]), ["open", "-n", "/Applications/LWhis Dictation.app"])
         self.assertEqual(command[4], "1.25")
+        self.assertEqual(command[5], "1234")
+        self.assertEqual(command[6], "8")
         self.assertIn("time.sleep", command[2])
+        self.assertIn("os.kill(wait_pid, 0)", command[2])
         self.assertIn("subprocess.Popen", command[2])
 
     def test_default_restart_delay_allows_first_hud_phase_and_lock_release(self):
         self.assertGreaterEqual(RESTART_RELAUNCH_DELAY_SECONDS, 1.0)
         self.assertLess(RESTART_RELAUNCH_DELAY_SECONDS, RESTART_HUD_VISIBLE_SECONDS)
+        self.assertGreater(RESTART_RELAUNCH_WAIT_TIMEOUT_SECONDS, 0.0)
 
     def test_restart_marker_payload_expires_after_visible_window(self):
         self.assertEqual(

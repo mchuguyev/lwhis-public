@@ -4,6 +4,7 @@
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -48,6 +49,7 @@ from dictation_debug import (
     dictation_debug_enabled_from_settings,
     json_safe,
 )
+from dictation_clipboard import copied_dictation_notification_message
 from dictation_feedback import DictationFeedback
 from dictation_language import (
     DICTATION_LANGUAGE_ENGLISH,
@@ -166,6 +168,10 @@ class LWhisDictation(rumps.App):
         )
 
         self._acquire_lock()
+        self._log(
+            "[dictation] app started "
+            f"pid={os.getpid()} executable={sys.executable}"
+        )
         self._save_settings()
         self._restore_pending_audio_duck()
         self._setup_state_timer()
@@ -256,7 +262,8 @@ class LWhisDictation(rumps.App):
     def _acquire_lock(self):
         try:
             self._app_locks = acquire_lock_files(self._app_mode.lock_files)
-        except AppLockError:
+        except AppLockError as exc:
+            self._log(f"[dictation] lock acquire failed: {exc}")
             rumps.alert("LWhis is already running.")
             raise SystemExit(1)
 
@@ -282,14 +289,15 @@ class LWhisDictation(rumps.App):
         input_devices = [(i, dev) for i, dev in enumerate(devices) if dev.get("max_input_channels", 0) > 0]
 
         items = [
-            rumps.MenuItem(f"Dictation: {self._dictation_input_name()}"),
-            rumps.MenuItem(f"Model: {DICTATION_MODEL_KEY}"),
+            rumps.MenuItem(f"🎙️ Dictation: {self._dictation_input_name()}"),
+            rumps.MenuItem(f"🧠 Model: {DICTATION_MODEL_KEY}"),
             None,
             self._make_dictation_menu(input_devices),
+            rumps.MenuItem("📋 Copy Last Dictation", callback=self._on_copy_last_dictation),
             None,
-            rumps.MenuItem("Accessibility Permission", callback=self._on_paste_permission),
-            rumps.MenuItem("Restart LWhis", callback=self._on_restart),
-            rumps.MenuItem("Quit", callback=lambda _: rumps.quit_application()),
+            rumps.MenuItem("🔐 Accessibility Permission", callback=self._on_paste_permission),
+            rumps.MenuItem("🔄 Restart LWhis", callback=self._on_restart),
+            rumps.MenuItem("⏻ Quit", callback=lambda _: rumps.quit_application()),
         ]
         return items
 
@@ -323,12 +331,11 @@ class LWhisDictation(rumps.App):
             item._lw_audio_mode = mode
             audio_items.append(item)
         debug_label = ("✓ " if self._dictation_debug_capture else "  ") + "Save Debug Dictations"
-        return self._make_submenu("Dictation", [
+        return self._make_submenu("⚙️ Dictation", [
             self._make_input_submenu("Input", input_devices, self._dictation_input_index, self._on_dictation_input_select),
             self._make_submenu("Audio During Dictation", audio_items),
             rumps.MenuItem(debug_label, callback=self._on_dictation_debug_toggle),
             rumps.MenuItem("Reveal Debug Folder", callback=self._on_dictation_debug_reveal),
-            rumps.MenuItem("Copy Last Dictation", callback=self._on_copy_last_dictation),
         ])
 
     def _refresh_menu(self):
@@ -376,7 +383,7 @@ class LWhisDictation(rumps.App):
                 rumps.notification(
                     self._app_mode.app_name,
                     "Dictation copied",
-                    "Last dictation is on the clipboard.",
+                    copied_dictation_notification_message(self._last_dictation_text),
                 )
             except Exception:
                 pass
@@ -475,7 +482,15 @@ class LWhisDictation(rumps.App):
 
     def _schedule_relaunch(self):
         command = relaunch_command_for_process()
-        helper_command = delayed_relaunch_helper_command(command)
+        helper_command = delayed_relaunch_helper_command(
+            command,
+            helper_executable=self._restart_helper_executable(),
+            wait_pid=os.getpid(),
+        )
+        self._log(
+            "[dictation] restart helper scheduled "
+            f"helper={helper_command[0]} command={command} wait_pid={os.getpid()}"
+        )
         subprocess.Popen(
             helper_command,
             stdin=subprocess.DEVNULL,
@@ -484,6 +499,29 @@ class LWhisDictation(rumps.App):
             close_fds=True,
             start_new_session=True,
         )
+
+    def _restart_helper_executable(self):
+        candidate = APP_DIR / "venv" / "bin" / "python"
+        if candidate.exists():
+            return str(candidate)
+        return sys.executable
+
+    def _release_app_locks(self):
+        locks = getattr(self, "_app_locks", None)
+        if locks is None:
+            return
+        try:
+            locks.release()
+        except Exception as exc:
+            self._log(f"[dictation] app lock release failed: {exc}")
+        else:
+            self._log("[dictation] app locks released")
+        finally:
+            self._app_locks = None
+
+    def _quit_after_restart(self):
+        self._release_app_locks()
+        rumps.quit_application()
 
     def _restart_application(self, reason):
         if self._restart_requested:
@@ -511,7 +549,7 @@ class LWhisDictation(rumps.App):
             return False
         threading.Timer(
             RESTART_QUIT_DELAY_SECONDS,
-            lambda: on_main_thread(rumps.quit_application),
+            lambda: on_main_thread(self._quit_after_restart),
         ).start()
         return True
 

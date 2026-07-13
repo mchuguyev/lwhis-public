@@ -12,9 +12,9 @@ class MenuDesignTests(unittest.TestCase):
                 model_key="large-v3",
             ),
             [
-                "Dictation: MacBook Pro Microphone",
-                "Live Source: BlackHole 2ch",
-                "Model: large-v3",
+                "🎙️ Dictation: MacBook Pro Microphone",
+                "🎧 Live Source: BlackHole 2ch",
+                "🧠 Model: large-v3",
             ],
         )
 
@@ -27,15 +27,16 @@ class MenuDesignTests(unittest.TestCase):
                 model_key="large-v3",
             ),
             [
-                "New Live Call",
-                "Dictation: MacBook Pro Microphone",
-                "Live Source: BlackHole 2ch",
-                "Model: large-v3",
-                "Dictation",
-                "Live Transcript",
-                "Model",
-                "Accessibility Permission",
-                "Quit",
+                "🆕 New Live Call",
+                "🎙️ Dictation: MacBook Pro Microphone",
+                "🎧 Live Source: BlackHole 2ch",
+                "🧠 Model: large-v3",
+                "⚙️ Dictation",
+                "📋 Copy Last Dictation",
+                "📝 Live Transcript",
+                "🧠 Model",
+                "🔐 Accessibility Permission",
+                "⏻ Quit",
             ],
         )
 
@@ -48,7 +49,7 @@ class MenuDesignTests(unittest.TestCase):
             call_labels=("2026-06-18 Recording", "2026-06-18 Done"),
         )
         self.assertEqual(labels[:3], [
-            "New Live Call",
+            "🆕 New Live Call",
             "2026-06-18 Recording",
             "2026-06-18 Done",
         ])

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -12,11 +13,24 @@ from keyboard_state import OPTION_KEY_CODES, RIGHT_COMMAND_KEY_CODE
 
 RESTART_HUD_VISIBLE_SECONDS = 3.0
 RESTART_RELAUNCH_DELAY_SECONDS = 1.25
+RESTART_RELAUNCH_WAIT_TIMEOUT_SECONDS = 8.0
 
 _DELAYED_RELAUNCH_SCRIPT = (
-    "import json, subprocess, sys, time\n"
+    "import json, os, subprocess, sys, time\n"
     "command = json.loads(sys.argv[1])\n"
     "time.sleep(float(sys.argv[2]))\n"
+    "wait_pid = int(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3] else 0\n"
+    "wait_timeout = float(sys.argv[4]) if len(sys.argv) > 4 else 0.0\n"
+    "if wait_pid > 0 and wait_timeout > 0.0:\n"
+    "    deadline = time.monotonic() + wait_timeout\n"
+    "    while time.monotonic() < deadline:\n"
+    "        try:\n"
+    "            os.kill(wait_pid, 0)\n"
+    "        except ProcessLookupError:\n"
+    "            break\n"
+    "        except PermissionError:\n"
+    "            break\n"
+    "        time.sleep(0.05)\n"
     "subprocess.Popen(command, close_fds=True)\n"
 )
 
@@ -46,6 +60,8 @@ def delayed_relaunch_helper_command(
     *,
     helper_executable=None,
     delay_seconds=RESTART_RELAUNCH_DELAY_SECONDS,
+    wait_pid=None,
+    wait_timeout_seconds=RESTART_RELAUNCH_WAIT_TIMEOUT_SECONDS,
 ):
     return [
         str(helper_executable or sys.executable),
@@ -53,6 +69,8 @@ def delayed_relaunch_helper_command(
         _DELAYED_RELAUNCH_SCRIPT,
         json.dumps([str(part) for part in command]),
         f"{float(delay_seconds):g}",
+        str(int(wait_pid if wait_pid is not None else os.getpid())),
+        f"{float(wait_timeout_seconds):g}",
     ]
 
 
