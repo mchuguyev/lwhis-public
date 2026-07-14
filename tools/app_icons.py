@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import shutil
+import subprocess
 import struct
 from pathlib import Path
 
@@ -41,15 +42,98 @@ def _line(draw, xy, *, fill, width):
     draw.line(xy, fill=fill, width=width, joint="curve")
 
 
+def _live_tile_background(size):
+    from PIL import Image, ImageDraw
+
+    icon = Image.new("RGBA", (size, size), (16, 31, 37, 255))
+    draw = ImageDraw.Draw(icon)
+    for y in range(size):
+        t = y / max(1, size - 1)
+        color = (
+            int(18 + 16 * t),
+            int(39 + 34 * t),
+            int(46 + 42 * t),
+            255,
+        )
+        draw.line((0, y, size, y), fill=color, width=1)
+
+    inset = max(1, int(size * 0.035))
+    radius = max(2, int(size * 0.18))
+    draw.rounded_rectangle(
+        (inset, inset, size - inset - 1, size - inset - 1),
+        radius=radius,
+        outline=(74, 162, 178, 255),
+        width=max(1, int(size * 0.012)),
+    )
+    return icon
+
+
+def _live_icon_small_canvas(size):
+    from PIL import Image, ImageDraw
+
+    work_size = max(64, int(size) * 4)
+    scale = work_size / 32
+    icon = _live_tile_background(work_size)
+    draw = ImageDraw.Draw(icon)
+
+    _rounded_rect(
+        draw,
+        _scale_point((7, 4, 21, 26), scale),
+        3 * scale,
+        fill=(18, 31, 36, 255),
+    )
+    _rounded_rect(
+        draw,
+        _scale_point((8, 5, 20, 25), scale),
+        2.5 * scale,
+        fill=(220, 246, 249, 255),
+        outline=(245, 255, 255, 255),
+        width=max(1, int(1.2 * scale)),
+    )
+
+    for y, right in ((10, 18), (14, 17), (18, 18)):
+        _line(
+            draw,
+            _scale_point((10, y, right, y), scale),
+            fill=(31, 54, 60, 235),
+            width=max(1, int(1.4 * scale)),
+        )
+
+    _line(
+        draw,
+        _scale_point((18, 25, 27, 16), scale),
+        fill=(15, 27, 31, 255),
+        width=max(2, int(5 * scale)),
+    )
+    _line(
+        draw,
+        _scale_point((18, 25, 27, 16), scale),
+        fill=(183, 230, 239, 255),
+        width=max(1, int(3 * scale)),
+    )
+    draw.polygon(
+        [_scale_point((28, 15), scale), _scale_point((26, 18), scale), _scale_point((24, 16), scale)],
+        fill=(238, 255, 255, 255),
+    )
+
+    if work_size != size:
+        icon = icon.resize((size, size), Image.Resampling.LANCZOS)
+    icon.putalpha(255)
+    return icon
+
+
 def _live_icon_canvas(size):
     from PIL import Image, ImageDraw, ImageFilter
+
+    if int(size) <= 32:
+        return _live_icon_small_canvas(int(size))
 
     # Draw at a fixed logical size, then downsample for crisp small icons.
     logical = 512
     oversample = max(1, min(4, 1024 // max(1, int(size))))
     canvas_size = logical * oversample
     scale = canvas_size / logical
-    icon = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
+    icon = _live_tile_background(canvas_size)
 
     sheet = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(sheet)
@@ -164,6 +248,7 @@ def _live_icon_canvas(size):
 
     if canvas_size != size:
         icon = icon.resize((size, size), Image.Resampling.LANCZOS)
+    icon.putalpha(255)
     return icon
 
 
@@ -188,10 +273,23 @@ def generate_live_iconset(iconset_path: Path):
 def build_icns(iconset_path: Path, icns_path: Path):
     iconset_path = Path(iconset_path)
     icns_path = Path(icns_path)
+    iconutil = shutil.which("iconutil")
+    if iconutil is None and Path("/usr/bin/iconutil").exists():
+        iconutil = "/usr/bin/iconutil"
+    if iconutil is not None:
+        icns_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            subprocess.run(
+                [iconutil, "-c", "icns", str(iconset_path), "-o", str(icns_path)],
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            return icns_path
+        except (OSError, subprocess.CalledProcessError):
+            pass
+
     icon_members = (
-        ("icp4", "icon_16x16.png"),
-        ("icp5", "icon_32x32.png"),
-        ("icp6", "icon_32x32@2x.png"),
         ("ic07", "icon_128x128.png"),
         ("ic08", "icon_256x256.png"),
         ("ic09", "icon_512x512.png"),

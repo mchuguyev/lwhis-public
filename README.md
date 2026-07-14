@@ -9,7 +9,7 @@ Hold the right `Command` key, speak, release the key, and LWhis pastes the trans
 - Dictation menu-bar app: `app_dictation.py`, `dictation_app.py`
 - Local ASR contract and server: `asr.py`, `asr_server.py`, `asr_client.py`
 - Native macOS launcher source: `tools/lwhis_launcher.c`
-- App build script: `tools/build_macos_app.sh`
+- macOS app bundle build: `tools/build_macos_app.sh`
 - Source app assets: `assets/appicon/`, `packaging/macos/`
 - Tests: `tests/`
 

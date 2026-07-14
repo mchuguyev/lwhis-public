@@ -50,13 +50,13 @@ scripts/build_app.sh
 Expected result:
 
 ```text
-Built .../LWhis Dictation.app/Contents/MacOS/LWhis (app_dictation.py)
+Built .../LWhis Dictation.app/Contents/MacOS/LWhis Dictation (app_dictation.py)
 ```
 
 ## Launch
 
 ```bash
-open "LWhis Dictation.app"
+/usr/bin/open -W -g -j "LWhis Dictation.app"
 ```
 
 ## Distribution Model

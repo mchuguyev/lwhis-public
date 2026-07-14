@@ -38,6 +38,27 @@ static int is_finder_process_serial_arg(const char *arg) {
     return arg != NULL && strncmp(arg, "-psn_", 5) == 0;
 }
 
+static int resolve_project_root(const char *real_executable, char *root, size_t size) {
+    const char *app_contents = strstr(real_executable, ".app/Contents/");
+    if (app_contents != NULL) {
+        size_t app_name_length = (size_t)(app_contents - real_executable);
+        if (app_name_length == 0 || app_name_length >= size) {
+            return -1;
+        }
+        memcpy(root, real_executable, app_name_length);
+        root[app_name_length] = '\0';
+        return parent_dir(root);
+    }
+
+    snprintf(root, size, "%s", real_executable);
+    for (int i = 0; i < 4; i++) {
+        if (parent_dir(root) != 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
 static wchar_t *decode_locale_or_exit(const char *value) {
     wchar_t *decoded = Py_DecodeLocale(value, NULL);
     if (decoded == NULL) {
@@ -80,12 +101,9 @@ int main(int argc, char **argv) {
     }
 
     char root[PATH_MAX];
-    snprintf(root, sizeof(root), "%s", real_executable);
-    for (int i = 0; i < 4; i++) {
-        if (parent_dir(root) != 0) {
-            fprintf(stderr, "LWhis launcher: cannot resolve repo root from %s\n", real_executable);
-            return 1;
-        }
+    if (resolve_project_root(real_executable, root, sizeof(root)) != 0) {
+        fprintf(stderr, "LWhis launcher: cannot resolve repo root from %s\n", real_executable);
+        return 1;
     }
 
     char script[PATH_MAX];
@@ -138,10 +156,21 @@ int main(int argc, char **argv) {
     setenv("LWHIS_ROOT", root, 1);
     chdir(root);
 
-    int python_invocation = argc > 1;
-    if (argc == 2 && is_finder_process_serial_arg(argv[1])) {
-        python_invocation = 0;
+    char **python_argv = calloc((size_t)argc > 0 ? (size_t)argc : 1, sizeof(char *));
+    if (python_argv == NULL) {
+        perror("LWhis launcher: calloc argv");
+        return 1;
     }
+    int python_argc = 0;
+    if (argc > 0) {
+        python_argv[python_argc++] = argv[0];
+    }
+    for (int i = 1; i < argc; i++) {
+        if (!is_finder_process_serial_arg(argv[i])) {
+            python_argv[python_argc++] = argv[i];
+        }
+    }
+    int python_invocation = python_argc > 1;
 
     PyConfig config;
     PyConfig_InitPythonConfig(&config);
@@ -161,7 +190,7 @@ int main(int argc, char **argv) {
     append_wide_path(&config, lib_dynload);
 
     if (python_invocation) {
-        status = PyConfig_SetBytesArgv(&config, argc, argv);
+        status = PyConfig_SetBytesArgv(&config, python_argc, python_argv);
         if (PyStatus_Exception(status)) {
             Py_ExitStatusException(status);
         }
@@ -173,6 +202,7 @@ int main(int argc, char **argv) {
             Py_ExitStatusException(status);
         }
     }
+    free(python_argv);
 
     status = Py_InitializeFromConfig(&config);
     PyConfig_Clear(&config);

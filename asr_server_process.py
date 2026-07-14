@@ -13,6 +13,9 @@ from asr_client import DEFAULT_ASR_SERVER_URL
 
 
 ASR_SERVER_READY_TIMEOUT_SECONDS = 5.0
+ASR_SERVER_PROCESS_NAME = "LWhis ASR Server"
+ASR_TRACKER_PROCESS_NAME = "LWhis ASR Tracker"
+OPEN_COMMAND = "/usr/bin/open"
 
 
 def asr_server_endpoint():
@@ -39,16 +42,114 @@ def resolve_server_root(app_dir=None):
     return app_dir
 
 
+def app_bundle_contents_dir_for_executable(executable=None):
+    path = Path(executable or sys.executable)
+    if (
+        path.parent.name in {"MacOS", "Helpers"}
+        and path.parent.parent.name == "Contents"
+        and path.parent.parent.parent.suffix == ".app"
+    ):
+        return path.parent.parent
+    return None
+
+
+def bundled_helper_executable(helper_name, *, executable=None):
+    contents_dir = app_bundle_contents_dir_for_executable(executable)
+    if contents_dir is None:
+        return None
+    for helper_app in bundled_helper_app_candidates(helper_name, executable=executable):
+        helper_app_executable = helper_app / "Contents" / "MacOS" / helper_name
+        if helper_app_executable.exists():
+            return str(helper_app_executable)
+    candidate = contents_dir / "Helpers" / helper_name
+    if candidate.exists():
+        return str(candidate)
+    return None
+
+
+def bundled_helper_app_candidates(helper_name, *, executable=None):
+    contents_dir = app_bundle_contents_dir_for_executable(executable)
+    if contents_dir is None:
+        return []
+    candidates = [contents_dir / "Helpers" / f"{helper_name}.app"]
+    if (
+        contents_dir.parent.suffix == ".app"
+        and contents_dir.parent.parent.name == "Helpers"
+        and contents_dir.parent.parent.parent.name == "Contents"
+    ):
+        candidates.append(contents_dir.parent.parent / f"{helper_name}.app")
+    return candidates
+
+
+def bundled_helper_app(helper_name, *, executable=None):
+    for candidate in bundled_helper_app_candidates(helper_name, executable=executable):
+        helper_app_executable = candidate / "Contents" / "MacOS" / helper_name
+        if helper_app_executable.exists():
+            return str(candidate)
+    return None
+
+
+def asr_tracker_python_executable(*, executable=None):
+    env_helper = os.environ.get("LWHIS_ASR_TRACKER_HELPER")
+    if env_helper:
+        return str(Path(env_helper).expanduser())
+    return bundled_helper_executable(ASR_TRACKER_PROCESS_NAME, executable=executable)
+
+
+def configure_asr_tracker_executable(*, executable=None):
+    tracker_executable = asr_tracker_python_executable(executable=executable)
+    if not tracker_executable:
+        return None
+    import multiprocessing
+
+    multiprocessing.set_executable(tracker_executable)
+    return tracker_executable
+
+
+def asr_server_python_executable(*, executable=None):
+    env_helper = os.environ.get("LWHIS_ASR_SERVER_HELPER")
+    if env_helper:
+        return str(Path(env_helper).expanduser())
+    return bundled_helper_executable(ASR_SERVER_PROCESS_NAME, executable=executable) or str(
+        executable or sys.executable
+    )
+
+
+def asr_server_launch_spec(*, executable=None):
+    env_helper = os.environ.get("LWHIS_ASR_SERVER_HELPER")
+    if env_helper:
+        return {
+            "args": [ASR_SERVER_PROCESS_NAME, "-m", "asr_server"],
+            "executable": str(Path(env_helper).expanduser()),
+        }
+    helper_app = bundled_helper_app(ASR_SERVER_PROCESS_NAME, executable=executable)
+    if helper_app:
+        return {
+            "args": [OPEN_COMMAND, "-n", "-W", "-g", "-j", helper_app, "--args", "-m", "asr_server"],
+            "executable": None,
+        }
+    return {
+        "args": [ASR_SERVER_PROCESS_NAME, "-m", "asr_server"],
+        "executable": asr_server_python_executable(executable=executable),
+    }
+
+
 def start_asr_server_process():
     server_root = resolve_server_root()
+    launch_spec = asr_server_launch_spec()
     env = dict(os.environ)
     env["LWHIS_ASR_SERVER_CHILD"] = "1"
+    kwargs = {
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "env": env,
+        "cwd": str(server_root),
+    }
+    if launch_spec["executable"]:
+        kwargs["executable"] = launch_spec["executable"]
     return subprocess.Popen(
-        [sys.executable, "-m", "asr_server"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        env=env,
-        cwd=str(server_root),
+        launch_spec["args"],
+        **kwargs,
     )
 
 

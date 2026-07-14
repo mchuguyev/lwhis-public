@@ -69,3 +69,7 @@ def should_continue_dictation_recording(
             return False
         return float(key_up_elapsed_seconds) < float(release_confirm_seconds or 0.0)
     return True
+
+
+def should_cancel_before_capture_ready(*, recording, key_pressed):
+    return bool(recording) and key_pressed is False

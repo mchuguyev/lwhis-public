@@ -65,7 +65,7 @@ scripts/audit_public_repo.sh
 
 if [[ "$LAUNCH_APP" -eq 1 ]]; then
   step "Launch LWhis Dictation"
-  open "LWhis Dictation.app"
+  /usr/bin/open -W -g -j "LWhis Dictation.app" &
 else
   step "Skip app launch"
 fi

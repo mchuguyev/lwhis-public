@@ -55,13 +55,13 @@ scripts/run_tests.sh
 scripts/build_app.sh
 ```
 
-Expected: the script prints a built `LWhis Dictation.app/Contents/MacOS/LWhis`
+Expected: the script prints a built `LWhis Dictation.app/Contents/MacOS/LWhis Dictation`
 path. The app bundle is generated output and should not be committed.
 
 6. Ask the human to launch:
 
 ```bash
-open "LWhis Dictation.app"
+/usr/bin/open -W -g -j "LWhis Dictation.app"
 ```
 
 7. Ask the human to grant Microphone and Accessibility permissions if macOS prompts.

@@ -66,6 +66,7 @@ from dictation_quality import (
 )
 from dictation_restart import (
     delayed_relaunch_helper_command,
+    dictation_restart_helper_executable,
     relaunch_command_for_process,
     restart_marker_remaining_seconds,
     restart_modifier_hotkey_pressed,
@@ -82,6 +83,7 @@ from keyboard_state import (
     RIGHT_COMMAND_KEY_CODE,
     SHIFT_KEY_CODES,
     any_key_is_pressed,
+    should_cancel_before_capture_ready,
     should_continue_dictation_recording,
 )
 from pasteboard import (
@@ -501,6 +503,9 @@ class LWhisDictation(rumps.App):
         )
 
     def _restart_helper_executable(self):
+        bundled_helper = dictation_restart_helper_executable()
+        if bundled_helper is not None:
+            return bundled_helper
         candidate = APP_DIR / "venv" / "bin" / "python"
         if candidate.exists():
             return str(candidate)
@@ -637,6 +642,17 @@ class LWhisDictation(rumps.App):
             self._begin_audio_duck()
         stream = None
         try:
+            startup_pressed = any_key_is_pressed(COMMAND_KEY_CODES)
+            if should_cancel_before_capture_ready(
+                recording=self._recording,
+                key_pressed=startup_pressed,
+            ):
+                self._recording = False
+                self._log("[dictation] capture cancelled before stream open: key released")
+                return
+            if startup_pressed is True:
+                self._dictation_physical_key_seen_down = True
+
             kwargs = dict(samplerate=SAMPLE_RATE, channels=1, dtype="float32")
             if self._dictation_input_index is not None:
                 try:
@@ -656,6 +672,16 @@ class LWhisDictation(rumps.App):
             self._log("[dictation] input stream started")
             started = time.monotonic()
             self._dictation_recording_started_at = started
+            startup_pressed = any_key_is_pressed(COMMAND_KEY_CODES)
+            if should_cancel_before_capture_ready(
+                recording=self._recording,
+                key_pressed=startup_pressed,
+            ):
+                self._recording = False
+                self._log("[dictation] capture cancelled before ready: key released")
+                return
+            if startup_pressed is True:
+                self._dictation_physical_key_seen_down = True
             if not self._recording:
                 return
 

@@ -9,6 +9,7 @@ from dictation_restart import (
     RESTART_RELAUNCH_WAIT_TIMEOUT_SECONDS,
     app_bundle_path_for_executable,
     delayed_relaunch_helper_command,
+    dictation_restart_helper_executable,
     relaunch_command_for_process,
     restart_marker_payload,
     restart_marker_remaining_seconds,
@@ -20,11 +21,19 @@ from keyboard_state import LEFT_OPTION_KEY_CODE, RIGHT_COMMAND_KEY_CODE
 
 class DictationRestartTests(unittest.TestCase):
     def test_bundle_executable_relaunches_via_open_new_instance(self):
-        executable = "/Applications/LWhis Dictation.app/Contents/MacOS/LWhis"
+        executable = "/Applications/LWhis Dictation.app/Contents/MacOS/LWhis Dictation"
 
         self.assertEqual(
             relaunch_command_for_process(executable=executable, argv=["app_dictation.py"]),
-            ["open", "-n", "/Applications/LWhis Dictation.app"],
+            ["/usr/bin/open", "-n", "-W", "-g", "-j", "/Applications/LWhis Dictation.app"],
+        )
+
+    def test_bundle_helper_relaunches_via_open_new_instance(self):
+        executable = "/Applications/LWhis Dictation.app/Contents/Helpers/LWhis Dictation"
+
+        self.assertEqual(
+            relaunch_command_for_process(executable=executable, argv=["app_dictation.py"]),
+            ["/usr/bin/open", "-n", "-W", "-g", "-j", "/Applications/LWhis Dictation.app"],
         )
 
     def test_source_run_relaunches_current_python_script(self):
@@ -39,14 +48,29 @@ class DictationRestartTests(unittest.TestCase):
     def test_app_bundle_path_detects_macos_bundle_executable(self):
         self.assertEqual(
             app_bundle_path_for_executable(
-                "/Users/example/lwhis/LWhis Dictation.app/Contents/MacOS/LWhis"
+                "/Users/example/lwhis/LWhis Dictation.app/Contents/MacOS/LWhis Dictation"
             ),
             Path("/Users/example/lwhis/LWhis Dictation.app"),
         )
 
+    def test_dictation_restart_helper_is_detected_from_app_executable(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            helpers = Path(tmpdir) / "LWhis Dictation.app" / "Contents" / "Helpers"
+            helpers.mkdir(parents=True)
+            app_executable = helpers / "LWhis Dictation"
+            restart_helper = helpers / "LWhis Dictation Restart.app" / "Contents" / "MacOS" / "LWhis Dictation Restart"
+            restart_helper.parent.mkdir(parents=True)
+            app_executable.write_text("")
+            restart_helper.write_text("")
+
+            self.assertEqual(
+                dictation_restart_helper_executable(executable=app_executable),
+                str(restart_helper),
+            )
+
     def test_delayed_relaunch_helper_waits_before_spawning_target(self):
         command = delayed_relaunch_helper_command(
-            ["open", "-n", "/Applications/LWhis Dictation.app"],
+            ["/usr/bin/open", "-n", "-W", "-g", "-j", "/Applications/LWhis Dictation.app"],
             helper_executable="/repo/venv/bin/python",
             delay_seconds=1.25,
             wait_pid=1234,
@@ -55,7 +79,10 @@ class DictationRestartTests(unittest.TestCase):
 
         self.assertEqual(command[0], "/repo/venv/bin/python")
         self.assertEqual(command[1], "-c")
-        self.assertEqual(json.loads(command[3]), ["open", "-n", "/Applications/LWhis Dictation.app"])
+        self.assertEqual(
+            json.loads(command[3]),
+            ["/usr/bin/open", "-n", "-W", "-g", "-j", "/Applications/LWhis Dictation.app"],
+        )
         self.assertEqual(command[4], "1.25")
         self.assertEqual(command[5], "1234")
         self.assertEqual(command[6], "8")

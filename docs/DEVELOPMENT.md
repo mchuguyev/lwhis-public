@@ -56,6 +56,9 @@ Do not write settings, logs, locks, or debug captures into the source tree. Use 
 
 - `packaging/macos/Info.plist`
 - `assets/appicon/`
+- native `Contents/MacOS/LWhis Dictation` launcher
+- copied `Contents/Helpers/LWhis Dictation` Python helper plus `pyvenv.cfg` and `lib`
+- nested native helper apps for `LWhis ASR Server`, `LWhis ASR Tracker`, and `LWhis Dictation Restart`
 - `tools/lwhis_launcher.c`
 - the local `venv`
 

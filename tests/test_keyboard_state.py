@@ -6,6 +6,7 @@ from keyboard_state import (
     RIGHT_OPTION_KEY_CODE,
     SHIFT_KEY_CODES,
     any_key_is_pressed,
+    should_cancel_before_capture_ready,
     should_continue_dictation_recording,
 )
 
@@ -25,6 +26,24 @@ class KeyboardStateTests(unittest.TestCase):
             key_pressed=True,
             elapsed_seconds=1.0,
             max_seconds=10.0,
+        ))
+
+    def test_should_cancel_before_capture_ready_when_key_is_already_up(self):
+        self.assertTrue(should_cancel_before_capture_ready(
+            recording=True,
+            key_pressed=False,
+        ))
+
+    def test_should_not_cancel_before_capture_ready_when_key_state_is_unknown(self):
+        self.assertFalse(should_cancel_before_capture_ready(
+            recording=True,
+            key_pressed=None,
+        ))
+
+    def test_should_not_cancel_before_capture_ready_when_not_recording(self):
+        self.assertFalse(should_cancel_before_capture_ready(
+            recording=False,
+            key_pressed=False,
         ))
 
     def test_initial_physical_key_false_does_not_stop_recording(self):

@@ -23,7 +23,6 @@ DEFAULT_SHARED_FILES = [
     "live_decode.py",
     "live_models.py",
     "main_thread_callbacks.py",
-    "menu_design.py",
     "whisper_backend.py",
     "window_state.py",
 ]

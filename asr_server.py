@@ -5,6 +5,10 @@ from __future__ import annotations
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from asr_server_process import configure_asr_tracker_executable
+
+configure_asr_tracker_executable()
+
 import asr
 from asr_scheduler import ASRRequestScheduler
 from asr_transport import request_from_payload, result_to_payload

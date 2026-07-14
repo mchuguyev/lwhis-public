@@ -42,6 +42,7 @@ class DictationRestartWiringTests(unittest.TestCase):
 
         self.assertIn("relaunch_command_for_process(", source)
         self.assertIn("delayed_relaunch_helper_command(", source)
+        self.assertIn("dictation_restart_helper_executable()", source)
         self.assertIn("subprocess.Popen(", source)
         self.assertIn("rumps.quit_application", source)
 

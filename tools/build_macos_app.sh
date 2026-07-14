@@ -5,6 +5,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LAUNCHER="$ROOT/tools/lwhis_launcher.c"
 PYTHON="$ROOT/venv/bin/python"
 PLISTBUDDY="/usr/libexec/PlistBuddy"
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 PLIST_TEMPLATE="$ROOT/packaging/macos/Info.plist"
 APP_ICON_SOURCE="$ROOT/assets/appicon"
 
@@ -44,6 +45,10 @@ if [[ ! -r "$APP_ICON_SOURCE/AppIcon.icns" ]]; then
   echo "Missing app icon source: $APP_ICON_SOURCE/AppIcon.icns" >&2
   exit 1
 fi
+if [[ ! -r "$ROOT/venv/pyvenv.cfg" ]]; then
+  echo "Missing venv pyvenv.cfg: $ROOT/venv/pyvenv.cfg" >&2
+  exit 1
+fi
 if [[ ! -d "$INCLUDEPY" ]]; then
   echo "Missing Python headers: $INCLUDEPY" >&2
   exit 1
@@ -53,32 +58,9 @@ if [[ ! -x "$PYTHON_LIB" ]]; then
   exit 1
 fi
 
-build_app() {
-  local app_name="$1"
-  local display_name="$2"
-  local bundle_id="$3"
-  local entrypoint="$4"
-  local icon_flavor="$5"
-  local smoke_mode="${6:-}"
-  local app="$ROOT/$app_name"
-  local out="$app/Contents/MacOS/LWhis"
-  local plist="$app/Contents/Info.plist"
-
-  rm -rf "$app"
-  mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-  cp "$PLIST_TEMPLATE" "$plist"
-  cp "$APP_ICON_SOURCE/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
-  if [[ -d "$APP_ICON_SOURCE/AppIcon.iconset" ]]; then
-    /usr/bin/ditto "$APP_ICON_SOURCE/AppIcon.iconset" "$app/Contents/Resources/AppIcon.iconset"
-  fi
-
-  "$PLISTBUDDY" -c "Set :CFBundleName $display_name" "$plist"
-  "$PLISTBUDDY" -c "Set :CFBundleDisplayName $display_name" "$plist"
-  "$PLISTBUDDY" -c "Set :CFBundleIdentifier $bundle_id" "$plist"
-  "$PLISTBUDDY" -c "Set :CFBundleExecutable LWhis" "$plist"
-  "$PLISTBUDDY" -c "Set :CFBundleIconFile AppIcon" "$plist"
-
-  "$PYTHON" "$ROOT/tools/app_icons.py" install --app "$app" --flavor "$icon_flavor"
+compile_launcher() {
+  local out="$1"
+  local entrypoint="$2"
 
   clang -Wall -Wextra -O2 \
     "-DLWHIS_PYTHON_HOME=\"$PYTHON_HOME\"" \
@@ -89,9 +71,89 @@ build_app() {
     "$PYTHON_LIB" \
     -Wl,-rpath,"$PYTHON_HOME" \
     -o "$out"
-
   chmod 755 "$out"
-  codesign --force --sign - "$app"
+}
+
+register_bundle() {
+  local bundle="$1"
+  if [[ -x "$LSREGISTER" ]]; then
+    "$LSREGISTER" -f "$bundle" || echo "Warning: Launch Services registration failed for $bundle" >&2
+  fi
+}
+
+install_native_helper_app() {
+  local app="$1"
+  local source_plist="$2"
+  local helper_name="$3"
+  local helper_bundle_id="$4"
+  local entrypoint="$5"
+  local helper_app="$app/Contents/Helpers/$helper_name.app"
+  local helper_plist="$helper_app/Contents/Info.plist"
+  local helper_out="$helper_app/Contents/MacOS/$helper_name"
+  local python_helper="$helper_app/Contents/Helpers/$helper_name"
+
+  rm -rf "$helper_app"
+  mkdir -p "$helper_app/Contents/MacOS" "$helper_app/Contents/Helpers" "$helper_app/Contents/Resources"
+  cp "$source_plist" "$helper_plist"
+  cp "$app/Contents/Resources/AppIcon.icns" "$helper_app/Contents/Resources/AppIcon.icns"
+  cp "$PYTHON" "$python_helper"
+  cp "$ROOT/venv/pyvenv.cfg" "$helper_app/Contents/pyvenv.cfg"
+  ln -sfn "$ROOT/venv/lib" "$helper_app/Contents/lib"
+
+  "$PLISTBUDDY" -c "Set :CFBundleName $helper_name" "$helper_plist"
+  "$PLISTBUDDY" -c "Set :CFBundleDisplayName $helper_name" "$helper_plist"
+  "$PLISTBUDDY" -c "Set :CFBundleIdentifier $helper_bundle_id" "$helper_plist"
+  "$PLISTBUDDY" -c "Set :CFBundleExecutable $helper_name" "$helper_plist"
+  "$PLISTBUDDY" -c "Set :CFBundleIconFile AppIcon" "$helper_plist"
+
+  compile_launcher "$helper_out" "$entrypoint"
+  chmod 755 "$python_helper"
+  codesign --force --sign - "$python_helper"
+  codesign --force --deep --sign - "$helper_app"
+  register_bundle "$helper_app"
+}
+
+build_app() {
+  local app_name="$1"
+  local display_name="$2"
+  local bundle_id="$3"
+  local entrypoint="$4"
+  local icon_flavor="$5"
+  local smoke_mode="${6:-}"
+  local app="$ROOT/$app_name"
+  local out="$app/Contents/MacOS/$display_name"
+  local helper="$app/Contents/Helpers/$display_name"
+  local plist="$app/Contents/Info.plist"
+
+  rm -rf "$app"
+  mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
+  cp "$PLIST_TEMPLATE" "$plist"
+  cp "$APP_ICON_SOURCE/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
+  if [[ -d "$APP_ICON_SOURCE/AppIcon.iconset" ]]; then
+    /usr/bin/ditto "$APP_ICON_SOURCE/AppIcon.iconset" "$app/Contents/Resources/AppIcon.iconset"
+  fi
+
+  "$PLISTBUDDY" -c "Set :CFBundleName $display_name" "$plist"
+  "$PLISTBUDDY" -c "Set :CFBundleDisplayName $display_name" "$plist"
+  "$PLISTBUDDY" -c "Set :CFBundleIdentifier $bundle_id" "$plist"
+  "$PLISTBUDDY" -c "Set :CFBundleExecutable $display_name" "$plist"
+  "$PLISTBUDDY" -c "Set :CFBundleIconFile AppIcon" "$plist"
+
+  "$PYTHON" "$ROOT/tools/app_icons.py" install --app "$app" --flavor "$icon_flavor"
+
+  cp "$PYTHON" "$helper"
+  cp "$ROOT/venv/pyvenv.cfg" "$app/Contents/pyvenv.cfg"
+  ln -sfn "$ROOT/venv/lib" "$app/Contents/lib"
+  chmod 755 "$helper"
+
+  compile_launcher "$out" "$entrypoint"
+  install_native_helper_app "$app" "$plist" "LWhis ASR Server" "$bundle_id.asr-server" "asr_server.py"
+  install_native_helper_app "$app" "$plist" "LWhis ASR Tracker" "$bundle_id.asr-tracker" "asr_server.py"
+  install_native_helper_app "$app" "$plist" "LWhis Dictation Restart" "$bundle_id.restart" "dictation_restart.py"
+  codesign --force --sign - "$helper"
+  codesign --force --deep --sign - "$app"
+  touch "$app"
+  register_bundle "$app"
 
   echo "Built $out ($entrypoint)"
 
