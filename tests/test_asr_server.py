@@ -1,6 +1,7 @@
 import json
 import threading
 import unittest
+from unittest.mock import patch
 from urllib import request
 
 import numpy as np
@@ -54,6 +55,22 @@ class ASRServerTests(unittest.TestCase):
         self.assertEqual(backend.calls[0][1]["path_or_hf_repo"], "repo")
         self.assertEqual(backend.calls[0][1]["language"], "en")
         self.assertEqual(backend.calls[0][1]["beam_size"], 3)
+
+    def test_transcribe_endpoint_clears_mlx_cache_after_request(self):
+        from asr_server import create_asr_http_server
+
+        backend = FakeBackend()
+        with patch("asr_server._clear_mlx_cache") as clear_cache:
+            with _running_server(create_asr_http_server(backend=backend)) as endpoint:
+                result = ASRClient(endpoint).transcribe(
+                    TranscribeRequest(
+                        audio=np.array([0.1, 0.2], dtype=np.float32),
+                        model_repo="repo",
+                    )
+                )
+
+        self.assertEqual(result["text"], "hello")
+        clear_cache.assert_called_once()
 
 
 class _running_server:

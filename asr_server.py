@@ -18,6 +18,32 @@ DEFAULT_ASR_HOST = "127.0.0.1"
 DEFAULT_ASR_PORT = 17654
 
 
+def _clear_mlx_cache():
+    try:
+        import mlx.core as mx
+    except Exception:
+        return
+    clear_cache = getattr(mx, "clear_cache", None)
+    if callable(clear_cache):
+        try:
+            clear_cache()
+        except Exception:
+            pass
+    reset_peak = getattr(mx, "reset_peak_memory", None)
+    if callable(reset_peak):
+        try:
+            reset_peak()
+        except Exception:
+            pass
+
+
+def _transcribe_with_cache_cleanup(request, *, backend=None):
+    try:
+        return asr.transcribe_in_process(request, backend=backend)
+    finally:
+        _clear_mlx_cache()
+
+
 def create_asr_http_server(
     *,
     host=DEFAULT_ASR_HOST,
@@ -44,7 +70,7 @@ def create_asr_http_server(
                 request = request_from_payload(payload)
                 result = scheduler.submit(
                     request.priority,
-                    lambda: asr.transcribe_in_process(request, backend=backend),
+                    lambda: _transcribe_with_cache_cleanup(request, backend=backend),
                 )
                 self._send_json(result_to_payload(result))
             except Exception as exc:
