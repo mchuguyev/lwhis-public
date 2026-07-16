@@ -44,6 +44,15 @@ class DictationQualityTests(unittest.TestCase):
 
         self.assertIsNone(kwargs["language"])
 
+    def test_dictation_language_override_forces_mixed_fallback_language(self):
+        kwargs = dictation_transcribe_kwargs(
+            beam_available=True,
+            language_mode=DICTATION_LANGUAGE_ENGLISH_RUSSIAN,
+            language_override="ru",
+        )
+
+        self.assertEqual(kwargs["language"], "ru")
+
     def test_dictation_builds_high_priority_asr_request(self):
         from asr import ASR_PRIORITY_HIGH, TranscribeRequest
 
@@ -79,6 +88,19 @@ class DictationQualityTests(unittest.TestCase):
         )
 
         self.assertIsNone(request.language)
+
+    def test_dictation_builds_forced_language_fallback_request(self):
+        audio = object()
+
+        request = dictation_transcribe_request(
+            audio,
+            model_repo="repo",
+            sample_rate=16000,
+            language_mode=DICTATION_LANGUAGE_ENGLISH_RUSSIAN,
+            language_override="ru",
+        )
+
+        self.assertEqual(request.language, "ru")
 
     def test_dictation_falls_back_to_greedy_without_beam(self):
         kwargs = dictation_transcribe_kwargs(beam_available=False)

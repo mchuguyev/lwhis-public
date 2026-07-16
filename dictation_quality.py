@@ -28,6 +28,12 @@ def should_transcribe_dictation_audio(audio, *, sample_rate):
     )
 
 
+def _request_language(language_mode, language_override):
+    if language_override is not None:
+        return language_override
+    return dictation_asr_language(language_mode)
+
+
 def dictation_transcribe_request(
     audio,
     *,
@@ -35,12 +41,13 @@ def dictation_transcribe_request(
     sample_rate=None,
     initial_prompt=None,
     language_mode=DICTATION_LANGUAGE_ENGLISH,
+    language_override=None,
 ):
     return TranscribeRequest(
         audio=audio,
         model_repo=model_repo,
         sample_rate=sample_rate,
-        language=dictation_asr_language(language_mode),
+        language=_request_language(language_mode, language_override),
         decode_mode=DICTATION_DECODE_MODE,
         initial_prompt=initial_prompt,
         priority=ASR_PRIORITY_HIGH,
@@ -53,9 +60,10 @@ def dictation_transcribe_kwargs(
     beam_available=True,
     initial_prompt=None,
     language_mode=DICTATION_LANGUAGE_ENGLISH,
+    language_override=None,
 ):
     kwargs = {
-        "language": dictation_asr_language(language_mode),
+        "language": _request_language(language_mode, language_override),
         "temperature": 0.0,
         "condition_on_previous_text": True,
         "initial_prompt": initial_prompt,

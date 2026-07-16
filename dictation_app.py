@@ -55,6 +55,7 @@ from dictation_language import (
     DICTATION_LANGUAGE_ENGLISH,
     dictation_allowed_result_languages,
     dictation_asr_language,
+    dictation_fallback_asr_language,
     dictation_language_mode_for_shift,
 )
 from dictation_quality import (
@@ -851,6 +852,13 @@ class LWhisDictation(rumps.App):
             text = ""
             kept = False
             error = None
+            fallback_metadata = {
+                "first_language": None,
+                "fallback_ran": False,
+                "fallback_language": None,
+                "fallback_result_language": None,
+                "final_language": None,
+            }
             try:
                 initial_prompt = self._current_initial_prompt()
                 transcribe_kwargs = dictation_transcribe_kwargs(
@@ -868,6 +876,7 @@ class LWhisDictation(rumps.App):
                     )
                 )
                 text = result.get("text", "").strip()
+                fallback_metadata["first_language"] = (result or {}).get("language")
                 if should_keep_result(
                     result,
                     text=text,
@@ -878,12 +887,66 @@ class LWhisDictation(rumps.App):
                     self._insert(text)
                     self._log(f"[dictation] transcribe inserted chars={len(text)}")
                 else:
-                    self._log("[dictation] transcribe dropped result")
+                    fallback_language = dictation_fallback_asr_language(
+                        language_mode,
+                        result,
+                        text=text,
+                    )
+                    if fallback_language:
+                        fallback_metadata["fallback_ran"] = True
+                        fallback_metadata["fallback_language"] = fallback_language
+                        self._log(
+                            "[dictation] language fallback starting "
+                            f"first_language={fallback_metadata['first_language'] or 'unknown'} "
+                            f"fallback_language={fallback_language}"
+                        )
+                        fallback_kwargs = dictation_transcribe_kwargs(
+                            beam_available=beam_available,
+                            initial_prompt=initial_prompt,
+                            language_mode=language_mode,
+                            language_override=fallback_language,
+                        )
+                        transcribe_kwargs = fallback_kwargs
+                        fallback_result = asr.transcribe(
+                            dictation_transcribe_request(
+                                audio,
+                                model_repo=MODELS[DICTATION_MODEL_KEY],
+                                sample_rate=SAMPLE_RATE,
+                                initial_prompt=initial_prompt,
+                                language_mode=language_mode,
+                                language_override=fallback_language,
+                            )
+                        )
+                        fallback_text = fallback_result.get("text", "").strip()
+                        fallback_metadata["fallback_result_language"] = (
+                            fallback_result or {}
+                        ).get("language")
+                        if should_keep_result(
+                            fallback_result,
+                            text=fallback_text,
+                            audio=audio,
+                            allowed_languages=allowed_languages,
+                        ):
+                            result = fallback_result
+                            text = fallback_text
+                            kept = True
+                            self._insert(text)
+                            self._log(
+                                "[dictation] language fallback inserted "
+                                f"chars={len(text)}"
+                            )
+                        else:
+                            result = fallback_result
+                            text = fallback_text
+                            self._log("[dictation] language fallback dropped result")
+                    if not kept:
+                        self._log("[dictation] transcribe dropped result")
             except Exception as e:
                 error = str(e)
                 print(f"[transcribe] {e}")
                 self._log(f"[dictation] transcribe failed: {e}")
             finally:
+                fallback_metadata["final_language"] = (result or {}).get("language")
                 self._save_dictation_debug_capture(
                     audio=audio,
                     transcribe_kwargs=transcribe_kwargs,
@@ -893,6 +956,7 @@ class LWhisDictation(rumps.App):
                     error=error,
                     decode_label=decode_label,
                     language_mode=language_mode,
+                    fallback_metadata=fallback_metadata,
                 )
             should_show_done = True
         finally:
@@ -921,6 +985,7 @@ class LWhisDictation(rumps.App):
         error,
         decode_label,
         language_mode,
+        fallback_metadata,
     ):
         if not self._dictation_debug_capture:
             return
@@ -934,11 +999,14 @@ class LWhisDictation(rumps.App):
                 "decode_label": decode_label,
                 "language_mode": language_mode,
                 "transcribe_kwargs": json_safe(transcribe_kwargs),
-                "audio_metrics": json_safe(dictation_audio_quality_metrics(audio, sample_rate=SAMPLE_RATE)),
+                "audio_metrics": json_safe(
+                    dictation_audio_quality_metrics(audio, sample_rate=SAMPLE_RATE)
+                ),
                 "duration_seconds": len(audio) / float(SAMPLE_RATE),
                 "samples": len(audio),
                 "prompt_glossary_terms": list(self._prompt_glossary_terms),
                 "result_language": (result or {}).get("language"),
+                "language_fallback": json_safe(fallback_metadata),
                 "segments_count": len((result or {}).get("segments") or []),
                 "text": text,
                 "text_length": len(text or ""),
