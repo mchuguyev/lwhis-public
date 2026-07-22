@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import filecmp
+import os
 from pathlib import Path
 
 
@@ -27,6 +28,10 @@ DEFAULT_SHARED_FILES = [
     "window_state.py",
 ]
 
+DEFAULT_COMMON_FILES = [
+    "lwhis_common/asr_audio_filter.py",
+]
+
 
 def default_sibling_root(root: Path) -> Path:
     if root.name == "lwhis":
@@ -34,6 +39,21 @@ def default_sibling_root(root: Path) -> Path:
     if root.name == "lwhis-live":
         return root.parent / "lwhis"
     return root.parent / "lwhis-live"
+
+
+def default_common_root(root: Path) -> Path:
+    if root.name == "lwhis":
+        return root
+    return root.parent / "lwhis"
+
+
+def resolve_common_root(root: Path, common: Path | None = None) -> Path:
+    if common is not None:
+        return common
+    configured = os.environ.get("LWHIS_COMMON_ROOT")
+    if configured:
+        return Path(configured)
+    return default_common_root(root)
 
 
 def check_shared_files(root: Path, sibling: Path, files=DEFAULT_SHARED_FILES):
@@ -52,15 +72,27 @@ def check_shared_files(root: Path, sibling: Path, files=DEFAULT_SHARED_FILES):
     return problems
 
 
+def check_common_files(common: Path, files=DEFAULT_COMMON_FILES):
+    problems = []
+    for relative_name in files:
+        path = common / relative_name
+        if not path.exists():
+            problems.append(f"missing in common package: {relative_name}")
+    return problems
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Check shared-file drift between lwhis sibling repositories.")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--sibling", type=Path)
+    parser.add_argument("--common", type=Path)
     args = parser.parse_args(argv)
 
     root = args.root.resolve()
     sibling = (args.sibling or default_sibling_root(root)).resolve()
+    common = resolve_common_root(root, args.common).resolve()
     problems = check_shared_files(root, sibling)
+    problems.extend(check_common_files(common))
     if problems:
         for problem in problems:
             print(problem)

@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PYTHON_BIN="${PYTHON_BIN:-python3.12}"
+COMMON_ROOT="${LWHIS_COMMON_ROOT:-$ROOT}"
 
 cd "$ROOT"
 
@@ -49,6 +50,12 @@ TXT
   exit 1
 fi
 
+if [[ ! -f "$COMMON_ROOT/lwhis_common/asr_audio_filter.py" ]]; then
+  echo "Missing shared package: $COMMON_ROOT" >&2
+  echo "Place lwhis_common in this Dictation/ASR server repo, or set LWHIS_COMMON_ROOT." >&2
+  exit 1
+fi
+
 if [[ ! -d venv ]]; then
   "$PYTHON_BIN" -m venv venv
 fi
@@ -59,7 +66,7 @@ venv/bin/python -m pip install -r requirements.txt
 venv/bin/python - <<'PY'
 import importlib
 
-for module in ("numpy", "scipy", "sounddevice", "rumps", "mlx", "huggingface_hub", "PIL"):
+for module in ("lwhis_common.asr_audio_filter", "numpy", "scipy", "sounddevice", "rumps", "mlx", "huggingface_hub", "PIL"):
     importlib.import_module(module)
 print("Python dependency smoke: OK")
 PY

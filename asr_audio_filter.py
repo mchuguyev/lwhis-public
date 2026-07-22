@@ -1,266 +1,40 @@
-"""Shared ASR audio and result filtering helpers."""
+"""Compatibility shim for shared ASR audio/result filtering helpers."""
 
-from dataclasses import dataclass
-from functools import lru_cache
+from __future__ import annotations
 
-import numpy as np
-from scipy import signal
-
-
-ASR_AUDIO_PROFILE_DICTATION = "dictation"
-ASR_AUDIO_PROFILE_LIVE = "live"
-DEFAULT_ASR_AUDIO_PROFILE = ASR_AUDIO_PROFILE_DICTATION
-
-SILENCE_RMS_THRESHOLD = 0.003
-SILENCE_PEAK_THRESHOLD = 0.02
-LOW_CONFIDENCE_AUDIO_RMS_THRESHOLD = 0.006
-LOW_CONFIDENCE_AUDIO_PEAK_THRESHOLD = 0.03
-SPARSE_AUDIO_ACTIVITY_RMS_THRESHOLD = 0.010
-SPARSE_AUDIO_ACTIVITY_RATIO_THRESHOLD = 0.12
-SPEECH_ACTIVITY_BAND_LOW_HZ = 120.0
-SPEECH_ACTIVITY_BAND_HIGH_HZ = 3800.0
-SPEECH_ACTIVITY_BAND_FILTER_ORDER = 4
-SPEECH_ACTIVITY_FRAME_SECONDS = 0.25
-MIN_SPEECH_ACTIVITY_SECONDS = 0.5
-MIN_SHORT_CHUNK_SPEECH_ACTIVITY_SECONDS = 0.25
-MIN_SPEECH_ACTIVITY_RATIO = 0.18
-NO_SPEECH_REJECT_THRESHOLD = 0.75
+import importlib.util
+import os
+import sys
+from pathlib import Path
 
 
-@dataclass(frozen=True)
-class ASRAudioQualityProfile:
-    name: str
-    min_speech_activity_seconds: float
-    min_short_chunk_speech_activity_seconds: float
-    min_speech_activity_ratio: float = MIN_SPEECH_ACTIVITY_RATIO
-    use_speech_band: bool = True
+def _default_common_root():
+    app_root = Path(__file__).resolve().parent
+    if app_root.name == "lwhis":
+        return app_root
+    return app_root.parent / "lwhis"
 
 
-_PROFILE_CONFIGS = {
-    ASR_AUDIO_PROFILE_DICTATION: ASRAudioQualityProfile(
-        name=ASR_AUDIO_PROFILE_DICTATION,
-        min_speech_activity_seconds=0.5,
-        min_short_chunk_speech_activity_seconds=0.25,
-    ),
-    ASR_AUDIO_PROFILE_LIVE: ASRAudioQualityProfile(
-        name=ASR_AUDIO_PROFILE_LIVE,
-        min_speech_activity_seconds=1.5,
-        min_short_chunk_speech_activity_seconds=0.5,
-    ),
-}
+_COMMON_ROOT = Path(os.environ.get("LWHIS_COMMON_ROOT") or _default_common_root())
+_IMPL_PATH = _COMMON_ROOT / "lwhis_common" / "asr_audio_filter.py"
 
-
-def audio_quality_profile(profile=None):
-    if isinstance(profile, ASRAudioQualityProfile):
-        return profile
-    key = DEFAULT_ASR_AUDIO_PROFILE if profile is None else str(profile)
-    try:
-        return _PROFILE_CONFIGS[key]
-    except KeyError as exc:
-        raise ValueError(f"Unknown ASR audio quality profile: {key}") from exc
-
-
-def audio_rms(audio):
-    arr = np.asarray(audio, dtype=np.float32).reshape(-1)
-    if arr.size == 0:
-        return 0.0
-    return float(np.sqrt(np.mean(arr * arr)))
-
-
-def is_silent_audio(audio):
-    arr = np.asarray(audio, dtype=np.float32).reshape(-1)
-    if arr.size == 0:
-        return True
-    peak = float(np.max(np.abs(arr)))
-    return audio_rms(arr) < SILENCE_RMS_THRESHOLD and peak < SILENCE_PEAK_THRESHOLD
-
-
-def is_low_confidence_audio(audio):
-    arr = np.asarray(audio, dtype=np.float32).reshape(-1)
-    if arr.size == 0:
-        return True
-    peak = float(np.max(np.abs(arr)))
-    return (
-        audio_rms(arr) < LOW_CONFIDENCE_AUDIO_RMS_THRESHOLD
-        and peak < LOW_CONFIDENCE_AUDIO_PEAK_THRESHOLD
+if not _IMPL_PATH.exists():
+    raise ModuleNotFoundError(
+        "Cannot import lwhis_common.asr_audio_filter. Place lwhis_common in "
+        "the Dictation/ASR server repo or set LWHIS_COMMON_ROOT to a directory "
+        "containing lwhis_common."
     )
 
+_SPEC = importlib.util.spec_from_file_location(
+    "_lwhis_common_asr_audio_filter",
+    _IMPL_PATH,
+)
+if _SPEC is None or _SPEC.loader is None:
+    raise ImportError(f"Cannot load shared ASR filter from {_IMPL_PATH}")
 
-def normalize_transcript_text(text):
-    clean = " ".join((text or "").lower().strip().split())
-    return clean.strip(".,!?\u2026:; ")
+_MODULE = importlib.util.module_from_spec(_SPEC)
+sys.modules[_SPEC.name] = _MODULE
+_SPEC.loader.exec_module(_MODULE)
 
-
-@lru_cache(maxsize=8)
-def _speech_activity_filter(sample_rate):
-    try:
-        rate = float(sample_rate)
-    except (TypeError, ValueError):
-        return None
-    nyquist = rate / 2.0
-    high = min(SPEECH_ACTIVITY_BAND_HIGH_HZ, nyquist * 0.95)
-    low = SPEECH_ACTIVITY_BAND_LOW_HZ
-    if low <= 0.0 or high <= low:
-        return None
-    return signal.butter(
-        SPEECH_ACTIVITY_BAND_FILTER_ORDER,
-        [low, high],
-        btype="bandpass",
-        fs=rate,
-        output="sos",
-    )
-
-
-def _speech_activity_audio(audio, *, sample_rate, profile):
-    arr = np.asarray(audio, dtype=np.float32).reshape(-1)
-    if arr.size == 0:
-        return arr
-    config = audio_quality_profile(profile)
-    if not config.use_speech_band:
-        return arr
-    sos = _speech_activity_filter(int(sample_rate or 0))
-    if sos is None:
-        return arr
-    return signal.sosfilt(sos, arr).astype(np.float32, copy=False)
-
-
-def speech_activity_seconds(
-    audio,
-    *,
-    sample_rate=16000,
-    frame_seconds=SPEECH_ACTIVITY_FRAME_SECONDS,
-    profile=DEFAULT_ASR_AUDIO_PROFILE,
-):
-    arr = np.asarray(audio, dtype=np.float32).reshape(-1)
-    if arr.size == 0:
-        return 0.0, 0.0
-    activity_audio = _speech_activity_audio(
-        arr,
-        sample_rate=sample_rate,
-        profile=profile,
-    )
-    frame_size = max(1, int(sample_rate * frame_seconds))
-    total_seconds = arr.size / float(sample_rate)
-    active_seconds = 0.0
-    for start in range(0, activity_audio.size, frame_size):
-        frame = activity_audio[start:start + frame_size]
-        if frame.size == 0:
-            continue
-        if audio_rms(frame) >= SPARSE_AUDIO_ACTIVITY_RMS_THRESHOLD:
-            active_seconds += frame.size / float(sample_rate)
-    return active_seconds, total_seconds
-
-
-def speech_activity_ratio(
-    audio,
-    *,
-    sample_rate=16000,
-    frame_seconds=SPEECH_ACTIVITY_FRAME_SECONDS,
-    profile=DEFAULT_ASR_AUDIO_PROFILE,
-):
-    active_seconds, total_seconds = speech_activity_seconds(
-        audio,
-        sample_rate=sample_rate,
-        frame_seconds=frame_seconds,
-        profile=profile,
-    )
-    if total_seconds <= 0:
-        return 0.0
-    return active_seconds / total_seconds
-
-
-def has_sufficient_speech_activity(
-    audio,
-    *,
-    sample_rate=16000,
-    profile=DEFAULT_ASR_AUDIO_PROFILE,
-):
-    if is_silent_audio(audio):
-        return False
-    config = audio_quality_profile(profile)
-    active_seconds, total_seconds = speech_activity_seconds(
-        audio,
-        sample_rate=sample_rate,
-        profile=config,
-    )
-    if total_seconds <= 0:
-        return False
-    required_seconds = (
-        config.min_short_chunk_speech_activity_seconds
-        if total_seconds < 2.0
-        else config.min_speech_activity_seconds
-    )
-    return (
-        active_seconds >= required_seconds
-        and active_seconds / total_seconds >= config.min_speech_activity_ratio
-    )
-
-
-def should_keep_text(text):
-    clean = (text or "").strip()
-    if not clean:
-        return False
-    return clean.upper() not in {"[SILENCE]", "[BLANK_AUDIO]"}
-
-
-def _safe_float(value):
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def _result_language_code(result):
-    value = str((result or {}).get("language") or "").strip().lower()
-    if not value:
-        return ""
-    aliases = {
-        "english": "en",
-        "russian": "ru",
-        "\u0440\u0443\u0441\u0441\u043a\u0438\u0439": "ru",
-    }
-    return aliases.get(value, value.split("-")[0].split("_")[0])
-
-
-def should_keep_result(
-    result,
-    text=None,
-    audio=None,
-    allowed_languages=None,
-    profile=DEFAULT_ASR_AUDIO_PROFILE,
-):
-    result = result or {}
-    clean = (text if text is not None else result.get("text", "")).strip()
-    if not should_keep_text(clean):
-        return False
-    if allowed_languages:
-        language = _result_language_code(result)
-        if language and language not in allowed_languages:
-            return False
-    if audio is not None:
-        activity_ratio = speech_activity_ratio(audio, profile=profile)
-        if (
-            len(normalize_transcript_text(clean).split()) >= 12
-            and activity_ratio < SPARSE_AUDIO_ACTIVITY_RATIO_THRESHOLD
-        ):
-            return False
-    segments = result.get("segments") or []
-    text_segments = [
-        segment
-        for segment in segments
-        if str(segment.get("text", "")).strip()
-    ]
-    if not text_segments:
-        if audio is not None and is_low_confidence_audio(audio):
-            return False
-        return True
-    known_no_speech = [
-        _safe_float(segment.get("no_speech_prob"))
-        for segment in text_segments
-    ]
-    known_no_speech = [value for value in known_no_speech if value is not None]
-    if len(known_no_speech) != len(text_segments):
-        if audio is not None and is_low_confidence_audio(audio):
-            return False
-        return True
-    return not all(value >= NO_SPEECH_REJECT_THRESHOLD for value in known_no_speech)
+__all__ = tuple(getattr(_MODULE, "__all__", ()))
+globals().update({name: getattr(_MODULE, name) for name in __all__})

@@ -39,6 +39,16 @@ When changing any of these behaviors in Live or Dictation:
 - Add focused tests in both products for shared behavior.
 - Run both test suites and `tools/check_shared_drift.py` when shared utilities change.
 
+## Shared Common Package
+
+New cross-product functionality should live in this Dictation/ASR server repository's common package:
+
+- `./lwhis_common`
+
+Keep app-local files as thin compatibility shims when older import paths need
+to keep working. Do not add new copied implementations to both product repos
+when the behavior can be shared through `lwhis_common`.
+
 ## Vendored Shared Utilities
 
 Some small utility files are copied into both repositories. If you change one of these files, run:

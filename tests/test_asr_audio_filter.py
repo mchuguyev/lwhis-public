@@ -6,7 +6,21 @@ from asr_audio_filter import (
     ASR_AUDIO_PROFILE_DICTATION,
     ASR_AUDIO_PROFILE_LIVE,
     has_sufficient_speech_activity,
+    should_keep_result,
+    speech_activity_seconds,
 )
+
+
+def speech_band_audio(active_seconds, *, total_seconds=4.0, sample_rate=16000):
+    audio = np.zeros(int(sample_rate * total_seconds), dtype=np.float32)
+    active_samples = min(audio.size, int(round(sample_rate * active_seconds)))
+    if active_samples <= 0:
+        return audio
+    t = np.arange(active_samples, dtype=np.float32) / float(sample_rate)
+    audio[:active_samples] = (
+        np.sin(2.0 * np.pi * 440.0 * t).astype(np.float32) * 0.04
+    )
+    return audio
 
 
 class ASRAudioFilterTests(unittest.TestCase):
@@ -52,6 +66,133 @@ class ASRAudioFilterTests(unittest.TestCase):
                 audio,
                 sample_rate=16000,
                 profile=ASR_AUDIO_PROFILE_DICTATION,
+            )
+        )
+
+    def test_speech_activity_seconds_uses_speech_band(self):
+        t = np.arange(16000 * 4, dtype=np.float32) / 16000.0
+        audio = np.sin(2.0 * np.pi * 80.0 * t).astype(np.float32) * 0.05
+
+        active, total = speech_activity_seconds(
+            audio,
+            sample_rate=16000,
+            profile=ASR_AUDIO_PROFILE_LIVE,
+        )
+
+        self.assertEqual(total, 4.0)
+        self.assertEqual(active, 0.0)
+
+    def test_should_keep_result_reuses_profiled_sparse_audio_check(self):
+        audio = np.zeros(16000 * 8, dtype=np.float32)
+        audio[:800] = 0.08
+
+        self.assertFalse(
+            should_keep_result(
+                {
+                    "text": (
+                        "In this video, I will show you how to install "
+                        "GCP on your Android device."
+                    )
+                },
+                audio=audio,
+                profile=ASR_AUDIO_PROFILE_LIVE,
+            )
+        )
+
+    def test_should_reject_subtitle_style_hallucination_on_sparse_audio(self):
+        audio = np.zeros(16000 * 8, dtype=np.float32)
+        audio[:800] = 0.08
+
+        self.assertFalse(
+            should_keep_result(
+                {
+                    "text": (
+                        "Thank you for watching, and see you in the next video!"
+                    )
+                },
+                audio=audio,
+                profile=ASR_AUDIO_PROFILE_LIVE,
+            )
+        )
+
+    def test_should_reject_nine_word_transcript_without_enough_speech_activity(self):
+        audio = speech_band_audio(0.25, total_seconds=8.0)
+
+        self.assertFalse(
+            should_keep_result(
+                {
+                    "text": "Thank you, see you in the next video soon.",
+                },
+                audio=audio,
+                profile=ASR_AUDIO_PROFILE_LIVE,
+            )
+        )
+
+    def test_should_keep_same_words_when_speech_activity_supports_them(self):
+        audio = speech_band_audio(3.0, total_seconds=8.0)
+
+        self.assertTrue(
+            should_keep_result(
+                {
+                    "text": "Thank you, see you in the next video soon.",
+                },
+                audio=audio,
+                profile=ASR_AUDIO_PROFILE_LIVE,
+            )
+        )
+
+    def test_should_reject_text_when_there_is_no_speech_activity(self):
+        audio = speech_band_audio(0.0, total_seconds=2.0)
+
+        self.assertFalse(
+            should_keep_result(
+                {"text": "Hello."},
+                audio=audio,
+                profile=ASR_AUDIO_PROFILE_LIVE,
+            )
+        )
+
+    def test_should_keep_one_word_when_quarter_second_speech_supports_it(self):
+        audio = speech_band_audio(0.25, total_seconds=1.0)
+
+        self.assertTrue(
+            should_keep_result(
+                {"text": "Hello."},
+                audio=audio,
+                profile=ASR_AUDIO_PROFILE_LIVE,
+            )
+        )
+
+    def test_should_keep_two_words_when_half_second_speech_supports_them(self):
+        audio = speech_band_audio(0.5, total_seconds=1.0)
+
+        self.assertTrue(
+            should_keep_result(
+                {"text": "Thank you."},
+                audio=audio,
+                profile=ASR_AUDIO_PROFILE_LIVE,
+            )
+        )
+
+    def test_should_keep_four_words_with_one_second_speech_activity(self):
+        audio = speech_band_audio(1.0, total_seconds=2.0)
+
+        self.assertTrue(
+            should_keep_result(
+                {"text": "One two three four."},
+                audio=audio,
+                profile=ASR_AUDIO_PROFILE_LIVE,
+            )
+        )
+
+    def test_should_reject_seven_words_with_one_second_speech_activity(self):
+        audio = speech_band_audio(1.0, total_seconds=2.0)
+
+        self.assertFalse(
+            should_keep_result(
+                {"text": "One two three four five six seven."},
+                audio=audio,
+                profile=ASR_AUDIO_PROFILE_LIVE,
             )
         )
 
