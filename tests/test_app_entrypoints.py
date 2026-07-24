@@ -30,6 +30,9 @@ class AppEntrypointTests(unittest.TestCase):
 
         self.assertIn("LWHIS_ENTRYPOINT", launcher)
         self.assertIn("resolve_project_root", launcher)
+        self.assertIn("prepend_homebrew_path", launcher)
+        self.assertIn('"/opt/homebrew/bin:/usr/local/bin"', launcher)
+        self.assertIn('setenv("PATH"', launcher)
         self.assertIn('strstr(real_executable, ".app/Contents/")', launcher)
         self.assertIn('local out="$app/Contents/MacOS/$display_name"', build_script)
         self.assertIn('local helper="$app/Contents/Helpers/$display_name"', build_script)

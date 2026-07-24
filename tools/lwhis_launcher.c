@@ -34,6 +34,25 @@ static int append_path(char *buffer, size_t size, const char *a, const char *b) 
     return written > 0 && (size_t)written < size ? 0 : -1;
 }
 
+static void prepend_homebrew_path(void) {
+    const char *homebrew_paths = "/opt/homebrew/bin:/usr/local/bin";
+    const char *existing = getenv("PATH");
+    if (existing == NULL || existing[0] == '\0') {
+        setenv("PATH", homebrew_paths, 1);
+        return;
+    }
+
+    size_t needed = strlen(homebrew_paths) + 1 + strlen(existing) + 1;
+    char *updated = malloc(needed);
+    if (updated == NULL) {
+        perror("LWhis launcher: malloc PATH");
+        exit(1);
+    }
+    snprintf(updated, needed, "%s:%s", homebrew_paths, existing);
+    setenv("PATH", updated, 1);
+    free(updated);
+}
+
 static int is_finder_process_serial_arg(const char *arg) {
     return arg != NULL && strncmp(arg, "-psn_", 5) == 0;
 }
@@ -150,6 +169,7 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    prepend_homebrew_path();
     setenv("VIRTUAL_ENV", venv, 1);
     setenv("PYTHONHOME", LWHIS_PYTHON_HOME, 1);
     setenv("PYTHONNOUSERSITE", "1", 1);
@@ -233,6 +253,7 @@ int main(int argc, char **argv) {
             "print('bundle_id=' + str(NSBundle.mainBundle().bundleIdentifier()))\n"
             "print('entrypoint=" LWHIS_ENTRYPOINT "')\n"
             "print('lwhis_root=' + os.environ.get('LWHIS_ROOT', ''))\n"
+            "print('path=' + os.environ.get('PATH', ''))\n"
         );
         if (Py_FinalizeEx() < 0) {
             smoke_result = 120;
