@@ -18,6 +18,7 @@ __all__ = (
     "LOW_CONFIDENCE_AUDIO_PEAK_THRESHOLD",
     "LOW_CONFIDENCE_AUDIO_RMS_THRESHOLD",
     "MAX_TRANSCRIPT_WORDS_PER_ACTIVE_SECOND",
+    "MAX_TRANSCRIPT_WORDS_PER_TOTAL_SECOND",
     "MIN_SHORT_CHUNK_SPEECH_ACTIVITY_SECONDS",
     "MIN_SPEECH_ACTIVITY_RATIO",
     "MIN_SPEECH_ACTIVITY_SECONDS",
@@ -51,7 +52,8 @@ LOW_CONFIDENCE_AUDIO_RMS_THRESHOLD = 0.006
 LOW_CONFIDENCE_AUDIO_PEAK_THRESHOLD = 0.03
 SPARSE_AUDIO_ACTIVITY_RMS_THRESHOLD = 0.010
 SPARSE_AUDIO_ACTIVITY_RATIO_THRESHOLD = 0.12
-MAX_TRANSCRIPT_WORDS_PER_ACTIVE_SECOND = 4.0
+MAX_TRANSCRIPT_WORDS_PER_ACTIVE_SECOND = 6.0
+MAX_TRANSCRIPT_WORDS_PER_TOTAL_SECOND = 6.0
 SPEECH_ACTIVITY_BAND_LOW_HZ = 120.0
 SPEECH_ACTIVITY_BAND_HIGH_HZ = 3800.0
 SPEECH_ACTIVITY_BAND_FILTER_ORDER = 4
@@ -259,8 +261,18 @@ def speech_activity_supports_transcript_text(
     )
     if total_seconds <= 0:
         return False
-    supported_words = active_seconds * MAX_TRANSCRIPT_WORDS_PER_ACTIVE_SECOND
-    return words <= supported_words
+    if active_seconds <= 0:
+        return False
+    total_supported_words = total_seconds * MAX_TRANSCRIPT_WORDS_PER_TOTAL_SECOND
+    if words > total_supported_words:
+        return False
+    active_supported_words = active_seconds * MAX_TRANSCRIPT_WORDS_PER_ACTIVE_SECOND
+    config = audio_quality_profile(profile)
+    if active_seconds <= max(1.0, config.min_short_chunk_speech_activity_seconds):
+        return words <= active_supported_words
+    if active_seconds < config.min_speech_activity_seconds:
+        return words <= active_supported_words
+    return True
 
 
 def _safe_float(value):

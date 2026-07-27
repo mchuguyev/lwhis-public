@@ -75,6 +75,7 @@ class DictationQualityTests(unittest.TestCase):
         self.assertEqual(request.priority, ASR_PRIORITY_HIGH)
         self.assertEqual(request.options["temperature"], 0.0)
         self.assertTrue(request.options["condition_on_previous_text"])
+        self.assertTrue(request.options["word_timestamps"])
         self.assertNotIn("beam_size", request.options)
 
     def test_dictation_builds_mixed_language_asr_request(self):

@@ -6,6 +6,12 @@ from dictation_feedback import (
     HUD_STATE_LOADING,
     HUD_STATE_PROCESSING,
     HUD_STATE_RESTARTING,
+    hud_background_fill_frame,
+    hud_background_progress_colors_for_state,
+    hud_background_progress_fraction,
+    hud_background_progress_visible_for_state,
+    hud_clamped_processing_seconds,
+    hud_estimated_processing_seconds,
     hud_frame_near_rect,
     hud_label_for_state,
     hud_label_frame,
@@ -99,6 +105,27 @@ class DictationFeedbackTests(unittest.TestCase):
 
         self.assertEqual(calls, [(HUD_STATE_LOADING, {})])
 
+    def test_show_processing_passes_expected_seconds_to_state_request(self):
+        feedback = DictationFeedback()
+        calls = []
+        feedback._request_state = lambda state, **kwargs: calls.append((state, kwargs))
+
+        feedback.show_processing(expected_seconds=4.2)
+
+        self.assertEqual(
+            calls,
+            [(HUD_STATE_PROCESSING, {"processing_expected_seconds": 4.2})],
+        )
+
+    def test_hide_processing_can_complete_before_hiding(self):
+        feedback = DictationFeedback()
+        calls = []
+        feedback._request_state = lambda state, **kwargs: calls.append((state, kwargs))
+
+        feedback.hide_processing(complete=True)
+
+        self.assertEqual(calls, [(None, {"complete": True})])
+
     def test_hud_label_frame_keeps_text_vertically_centered_inside_panel(self):
         frame = hud_label_frame(width=188.0, height=30.0)
 
@@ -137,6 +164,63 @@ class DictationFeedbackTests(unittest.TestCase):
         self.assertGreater(style["background"][1], style["background"][0])
         self.assertGreater(style["background"][1], style["background"][2])
         self.assertGreater(style["border"][1], style["border"][0])
+
+    def test_background_progress_is_only_visible_while_processing(self):
+        self.assertFalse(hud_background_progress_visible_for_state(HUD_STATE_LISTENING))
+        self.assertTrue(hud_background_progress_visible_for_state(HUD_STATE_PROCESSING))
+        self.assertFalse(hud_background_progress_visible_for_state(HUD_STATE_RESTARTING))
+
+    def test_processing_background_progress_runs_light_to_dark(self):
+        style = hud_style_for_state(HUD_STATE_PROCESSING)
+
+        self.assertIn("background_progress_base", style)
+        self.assertIn("background_progress_fill", style)
+        self.assertGreater(
+            sum(style["background_progress_base"][:3]),
+            sum(style["background_progress_fill"][:3]),
+        )
+        self.assertGreater(style["background_progress_fill"][0], 0.35)
+
+    def test_processing_background_progress_changes_with_pulse(self):
+        base = hud_background_progress_colors_for_state(HUD_STATE_PROCESSING, pulse_fraction=0.0)
+        pulse = hud_background_progress_colors_for_state(HUD_STATE_PROCESSING, pulse_fraction=1.0)
+
+        self.assertIsNone(hud_background_progress_colors_for_state(HUD_STATE_LISTENING))
+        self.assertNotEqual(base, pulse)
+        self.assertGreater(sum(base[0][:3]), sum(base[1][:3]))
+        self.assertGreater(sum(pulse[0][:3]), sum(pulse[1][:3]))
+
+    def test_estimated_processing_seconds_scales_with_audio_duration(self):
+        short = hud_estimated_processing_seconds(4.0)
+        medium = hud_estimated_processing_seconds(20.0)
+        long = hud_estimated_processing_seconds(60.0)
+
+        self.assertGreater(short, 2.4)
+        self.assertGreater(medium, short)
+        self.assertLess(medium, 9.0)
+        self.assertGreater(long, medium)
+        self.assertLessEqual(long, 90.0)
+
+    def test_clamped_processing_seconds_keeps_estimate_in_bounds(self):
+        self.assertEqual(hud_clamped_processing_seconds(0.1), 2.4)
+        self.assertEqual(hud_clamped_processing_seconds(120.0), 90.0)
+
+    def test_background_progress_fraction_moves_left_to_right_without_restarting(self):
+        fractions = [
+            hud_background_progress_fraction(elapsed, expected_seconds=4.0)
+            for elapsed in (0.0, 1.0, 2.0, 4.0, 8.0)
+        ]
+
+        self.assertEqual(fractions[0], 0.0)
+        self.assertLess(fractions[0], fractions[1])
+        self.assertLess(fractions[1], fractions[2])
+        self.assertEqual(fractions[3], 0.96)
+        self.assertEqual(fractions[4], 0.96)
+
+    def test_background_fill_frame_uses_whole_hud_height(self):
+        frame = hud_background_fill_frame(188.0, 30.0, 0.5)
+
+        self.assertEqual(frame, (2.0, 2.0, 92.0, 26.0))
 
     def test_hud_pulse_fraction_moves_smoothly_through_cycle(self):
         fractions = [hud_pulse_fraction(step, total_steps=8) for step in range(5)]

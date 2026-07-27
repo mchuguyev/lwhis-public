@@ -16,6 +16,7 @@ def dictation_transcribe_options():
         "temperature": 0.0,
         "condition_on_previous_text": True,
         "no_speech_threshold": 0.65,
+        "word_timestamps": True,
         "hallucination_silence_threshold": 1.0,
     }
 
@@ -68,6 +69,7 @@ def dictation_transcribe_kwargs(
         "condition_on_previous_text": True,
         "initial_prompt": initial_prompt,
         "no_speech_threshold": 0.65,
+        "word_timestamps": True,
         "hallucination_silence_threshold": 1.0,
     }
     kwargs.update(

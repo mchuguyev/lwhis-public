@@ -2,6 +2,7 @@
 
 import math
 import threading
+import time
 
 from appkit_ui import on_main_thread
 from dictation_language import DICTATION_LANGUAGE_ENGLISH, dictation_language_flag
@@ -14,6 +15,12 @@ HUD_MIN_WIDTH = 142.0
 HUD_HORIZONTAL_PADDING = 12.0
 HUD_PULSE_INTERVAL_SECONDS = 0.05
 HUD_PULSE_STEPS = 32
+HUD_BACKGROUND_FILL_INSET = 2.0
+HUD_BACKGROUND_PROGRESS_CAP = 0.96
+HUD_COMPLETION_HOLD_SECONDS = 0.22
+HUD_PROCESSING_DEFAULT_EXPECTED_SECONDS = 6.0
+HUD_PROCESSING_MIN_EXPECTED_SECONDS = 2.4
+HUD_PROCESSING_MAX_EXPECTED_SECONDS = 90.0
 HUD_STATE_LISTENING = "listening"
 HUD_STATE_PROCESSING = "processing"
 HUD_STATE_RESTARTING = "restarting"
@@ -36,6 +43,8 @@ HUD_STYLES = {
         "background_pulse": (0.48, 0.34, 0.72, 0.97),
         "border": (0.64, 0.50, 0.92, 0.72),
         "border_pulse": (0.88, 0.76, 1.00, 0.98),
+        "background_progress_base": (0.58, 0.43, 0.84, 0.98),
+        "background_progress_fill": (0.39, 0.28, 0.68, 0.98),
     },
     HUD_STATE_RESTARTING: {
         "background": (0.58, 0.34, 0.03, 0.94),
@@ -109,6 +118,85 @@ def hud_style_for_state(state):
     return dict(HUD_STYLES.get(state, HUD_STYLES[HUD_STATE_PROCESSING]))
 
 
+def hud_background_progress_visible_for_state(state):
+    return state == HUD_STATE_PROCESSING
+
+
+def hud_background_progress_colors_for_state(state, *, pulse_fraction=0.0):
+    if not hud_background_progress_visible_for_state(state):
+        return None
+    pulse_fraction = max(0.0, min(1.0, float(pulse_fraction)))
+    style = hud_style_for_state(state)
+    return (
+        _interpolate_tuple(
+            style["background_pulse"],
+            style["background_progress_base"],
+            pulse_fraction,
+        ),
+        _interpolate_tuple(
+            style["background"],
+            style["background_progress_fill"],
+            pulse_fraction,
+        ),
+    )
+
+
+def hud_estimated_processing_seconds(audio_duration_seconds):
+    try:
+        duration = max(0.0, float(audio_duration_seconds))
+    except (TypeError, ValueError):
+        duration = 0.0
+    short_audio = min(duration, 10.0)
+    medium_audio = min(max(0.0, duration - 10.0), 20.0)
+    long_audio = max(0.0, duration - 30.0)
+    estimate = 1.2 + short_audio * 0.45 + medium_audio * 0.30 + long_audio * 0.55
+    return max(
+        HUD_PROCESSING_MIN_EXPECTED_SECONDS,
+        min(HUD_PROCESSING_MAX_EXPECTED_SECONDS, estimate),
+    )
+
+
+def hud_clamped_processing_seconds(expected_seconds):
+    try:
+        expected = float(expected_seconds)
+    except (TypeError, ValueError):
+        expected = HUD_PROCESSING_DEFAULT_EXPECTED_SECONDS
+    return max(
+        HUD_PROCESSING_MIN_EXPECTED_SECONDS,
+        min(HUD_PROCESSING_MAX_EXPECTED_SECONDS, expected),
+    )
+
+
+def hud_background_progress_fraction(
+    elapsed_seconds,
+    expected_seconds=HUD_PROCESSING_DEFAULT_EXPECTED_SECONDS,
+    *,
+    cap=HUD_BACKGROUND_PROGRESS_CAP,
+):
+    try:
+        elapsed = max(0.0, float(elapsed_seconds))
+    except (TypeError, ValueError):
+        elapsed = 0.0
+    try:
+        expected = max(0.1, float(expected_seconds))
+    except (TypeError, ValueError):
+        expected = HUD_PROCESSING_DEFAULT_EXPECTED_SECONDS
+    cap = max(0.0, min(1.0, float(cap)))
+    return min(cap, (elapsed / expected) * cap)
+
+
+def hud_background_fill_frame(width, height, fraction=0.0, *, inset=HUD_BACKGROUND_FILL_INSET):
+    fraction = max(0.0, min(1.0, float(fraction)))
+    inset = max(0.0, min(float(width) / 2.0, float(inset)))
+    fill_width = max(0.0, (float(width) - inset * 2.0) * fraction)
+    return (
+        inset,
+        inset,
+        fill_width,
+        max(0.0, float(height) - inset * 2.0),
+    )
+
+
 def _interpolate_tuple(start, end, fraction):
     fraction = max(0.0, min(1.0, float(fraction)))
     return tuple(float(a) + (float(b) - float(a)) * fraction for a, b in zip(start, end))
@@ -173,12 +261,15 @@ class DictationFeedback:
         self._lock = threading.Lock()
         self._pulse_timer = None
         self._pulse_step = 0
+        self._background_fill = None
+        self._processing_started_at = None
+        self._processing_expected_seconds = HUD_PROCESSING_DEFAULT_EXPECTED_SECONDS
 
     def show_listening(self, language_mode=DICTATION_LANGUAGE_ENGLISH):
         self._request_state(HUD_STATE_LISTENING, language_mode=language_mode)
 
-    def show_processing(self):
-        self._request_state(HUD_STATE_PROCESSING)
+    def show_processing(self, *, expected_seconds=None):
+        self._request_state(HUD_STATE_PROCESSING, processing_expected_seconds=expected_seconds)
 
     def show_restarting(self):
         self._request_state(HUD_STATE_RESTARTING)
@@ -186,28 +277,64 @@ class DictationFeedback:
     def show_loading(self):
         self._request_state(HUD_STATE_LOADING)
 
-    def hide_processing(self):
-        self._request_state(None)
+    def hide_processing(self, *, complete=False):
+        self._request_state(None, complete=complete)
 
-    def _request_state(self, state, *, language_mode=DICTATION_LANGUAGE_ENGLISH):
+    def _request_state(
+        self,
+        state,
+        *,
+        language_mode=DICTATION_LANGUAGE_ENGLISH,
+        processing_expected_seconds=None,
+        complete=False,
+    ):
         with self._lock:
             self._generation += 1
             generation = self._generation
-        on_main_thread(lambda: self._apply_state(state, generation, language_mode))
+        on_main_thread(
+            lambda: self._apply_state(
+                state,
+                generation,
+                language_mode,
+                processing_expected_seconds=processing_expected_seconds,
+                complete=complete,
+            )
+        )
 
     def _generation_is_current(self, generation):
         with self._lock:
             return generation == self._generation
 
-    def _apply_state(self, state, generation, language_mode=DICTATION_LANGUAGE_ENGLISH):
+    def _apply_state(
+        self,
+        state,
+        generation,
+        language_mode=DICTATION_LANGUAGE_ENGLISH,
+        *,
+        processing_expected_seconds=None,
+        complete=False,
+    ):
         if not self._generation_is_current(generation):
             return
         if state is None:
-            self._hide_hud()
+            if complete:
+                self._complete_and_hide_hud(generation)
+            else:
+                self._hide_hud()
             return
-        self._show_hud(state, language_mode=language_mode)
+        self._show_hud(
+            state,
+            language_mode=language_mode,
+            processing_expected_seconds=processing_expected_seconds,
+        )
 
-    def _show_hud(self, state, *, language_mode=DICTATION_LANGUAGE_ENGLISH):
+    def _show_hud(
+        self,
+        state,
+        *,
+        language_mode=DICTATION_LANGUAGE_ENGLISH,
+        processing_expected_seconds=None,
+    ):
         try:
             from AppKit import (
                 NSBackingStoreBuffered,
@@ -228,6 +355,7 @@ class DictationFeedback:
 
             text = hud_label_for_state(state, language_mode=language_mode)
             width, height = hud_size_for_state(state, language_mode=language_mode)
+            self._prepare_processing_progress(state, processing_expected_seconds)
             point = NSEvent.mouseLocation()
             frame = hud_frame_near_rect(
                 (float(point.x), float(point.y), 1.0, 1.0),
@@ -256,8 +384,19 @@ class DictationFeedback:
                 layer = content.layer()
                 if layer is not None:
                     layer.setCornerRadius_(8.0)
+                    layer.setMasksToBounds_(True)
                     layer.setBorderWidth_(1.4)
                     self._apply_hud_style(layer, NSColor, state)
+                self._ensure_background_fill_view(content, NSView, NSMakeRect)
+                self._apply_background_progress(
+                    NSColor,
+                    NSMakeRect,
+                    state,
+                    width=width,
+                    height=height,
+                    pulse_fraction=0.0,
+                    progress_fraction=0.0,
+                )
                 label = NSTextField.alloc().initWithFrame_(
                     NSMakeRect(*hud_label_frame(width=width, height=height))
                 )
@@ -281,6 +420,16 @@ class DictationFeedback:
                 content.setFrame_(NSMakeRect(0, 0, width, height))
                 if content.layer() is not None:
                     self._apply_hud_style(content.layer(), NSColor, state)
+                self._ensure_background_fill_view(content, NSView, NSMakeRect)
+                self._apply_background_progress(
+                    NSColor,
+                    NSMakeRect,
+                    state,
+                    width=width,
+                    height=height,
+                    pulse_fraction=0.0,
+                    progress_fraction=0.0,
+                )
             if self._label is not None:
                 self._label.setFrame_(NSMakeRect(*hud_label_frame(width=width, height=height)))
                 self._label.setStringValue_(text)
@@ -292,8 +441,14 @@ class DictationFeedback:
 
     def _apply_hud_style(self, layer, ns_color, state, *, pulse_fraction=0.0):
         style = hud_resolved_style_for_state(state, pulse_fraction=pulse_fraction)
+        progress_colors = hud_background_progress_colors_for_state(
+            state,
+            pulse_fraction=pulse_fraction,
+        )
         bg = style["background"]
         border = style["border"]
+        if progress_colors is not None:
+            bg = progress_colors[0]
         layer.setBackgroundColor_(
             ns_color.colorWithCalibratedRed_green_blue_alpha_(*bg).CGColor()
         )
@@ -301,6 +456,105 @@ class DictationFeedback:
             ns_color.colorWithCalibratedRed_green_blue_alpha_(*border).CGColor()
         )
         layer.setBorderWidth_(style["border_width"])
+
+    def _ensure_background_fill_view(self, content, ns_view, ns_make_rect):
+        if self._background_fill is not None:
+            return
+        fill = ns_view.alloc().initWithFrame_(
+            ns_make_rect(*hud_background_fill_frame(HUD_WIDTH, HUD_HEIGHT, 0.0))
+        )
+        fill.setWantsLayer_(True)
+        if fill.layer() is not None:
+            fill.layer().setCornerRadius_(8.0)
+            fill.layer().setMasksToBounds_(True)
+        fill.setHidden_(True)
+        content.addSubview_(fill)
+        self._background_fill = fill
+
+    def _apply_background_progress(
+        self,
+        ns_color,
+        ns_make_rect,
+        state,
+        *,
+        width,
+        height,
+        pulse_fraction=0.0,
+        progress_fraction=0.0,
+    ):
+        if self._background_fill is None:
+            return
+        progress_colors = hud_background_progress_colors_for_state(
+            state,
+            pulse_fraction=pulse_fraction,
+        )
+        if progress_colors is None:
+            self._background_fill.setHidden_(True)
+            return
+        self._background_fill.setHidden_(False)
+        self._background_fill.setFrame_(
+            ns_make_rect(*hud_background_fill_frame(width, height, progress_fraction))
+        )
+        fill_layer = self._background_fill.layer()
+        if fill_layer is None:
+            return
+        fill_layer.setBackgroundColor_(
+            ns_color.colorWithCalibratedRed_green_blue_alpha_(*progress_colors[1]).CGColor()
+        )
+        fill_layer.setCornerRadius_(8.0)
+        fill_layer.setMasksToBounds_(True)
+
+    def _prepare_processing_progress(self, state, expected_seconds):
+        if state != HUD_STATE_PROCESSING:
+            self._processing_started_at = None
+            self._processing_expected_seconds = HUD_PROCESSING_DEFAULT_EXPECTED_SECONDS
+            return
+        self._processing_started_at = time.monotonic()
+        if expected_seconds is None:
+            self._processing_expected_seconds = HUD_PROCESSING_DEFAULT_EXPECTED_SECONDS
+            return
+        self._processing_expected_seconds = hud_clamped_processing_seconds(expected_seconds)
+
+    def _current_background_progress_fraction(self, state):
+        if state != HUD_STATE_PROCESSING or self._processing_started_at is None:
+            return 0.0
+        return hud_background_progress_fraction(
+            time.monotonic() - self._processing_started_at,
+            self._processing_expected_seconds,
+        )
+
+    def _complete_and_hide_hud(self, generation):
+        self._cancel_pulse_timer()
+        try:
+            from AppKit import NSColor, NSMakeRect
+
+            if self._panel is not None:
+                content = self._panel.contentView()
+                if content is not None and content.layer() is not None:
+                    self._apply_hud_style(content.layer(), NSColor, HUD_STATE_PROCESSING)
+                    frame = content.frame()
+                    self._apply_background_progress(
+                        NSColor,
+                        NSMakeRect,
+                        HUD_STATE_PROCESSING,
+                        width=float(frame.size.width),
+                        height=float(frame.size.height),
+                        progress_fraction=1.0,
+                    )
+        except Exception as exc:
+            self._note(f"[dictation] hud completion unavailable: {exc}")
+            self._hide_hud()
+            return
+        timer = threading.Timer(
+            HUD_COMPLETION_HOLD_SECONDS,
+            lambda: on_main_thread(lambda: self._hide_hud_if_current(generation)),
+        )
+        timer.daemon = True
+        timer.start()
+
+    def _hide_hud_if_current(self, generation):
+        if self._generation_is_current(generation):
+            self._hide_hud()
 
     def _start_pulse(self, state):
         with self._lock:
@@ -322,7 +576,7 @@ class DictationFeedback:
         if not self._generation_is_current(generation):
             return
         try:
-            from AppKit import NSColor
+            from AppKit import NSColor, NSMakeRect
 
             if self._panel is None:
                 return
@@ -336,6 +590,17 @@ class DictationFeedback:
                 state,
                 pulse_fraction=hud_pulse_fraction(self._pulse_step),
             )
+            frame = content.frame()
+            pulse_fraction = hud_pulse_fraction(self._pulse_step)
+            self._apply_background_progress(
+                NSColor,
+                NSMakeRect,
+                state,
+                width=float(frame.size.width),
+                height=float(frame.size.height),
+                pulse_fraction=pulse_fraction,
+                progress_fraction=self._current_background_progress_fraction(state),
+            )
             self._schedule_pulse(state, generation)
         except Exception as exc:
             self._note(f"[dictation] hud pulse unavailable: {exc}")
@@ -348,9 +613,13 @@ class DictationFeedback:
 
     def _hide_hud(self):
         self._cancel_pulse_timer()
+        self._processing_started_at = None
+        self._processing_expected_seconds = HUD_PROCESSING_DEFAULT_EXPECTED_SECONDS
         if self._panel is None:
             return
         try:
+            if self._background_fill is not None:
+                self._background_fill.setHidden_(True)
             content = self._panel.contentView()
             if content is not None and content.layer() is not None:
                 content.layer().removeAllAnimations()

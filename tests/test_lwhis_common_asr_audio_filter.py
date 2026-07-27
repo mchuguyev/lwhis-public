@@ -196,6 +196,34 @@ class ASRAudioFilterTests(unittest.TestCase):
             )
         )
 
+    def test_should_keep_dense_live_chunk_when_overall_audio_supports_it(self):
+        audio = speech_band_audio(2.5, total_seconds=4.0)
+
+        self.assertTrue(
+            should_keep_result(
+                {"text": "One two three four five six seven eight nine ten eleven twelve."},
+                audio=audio,
+                profile=ASR_AUDIO_PROFILE_LIVE,
+            )
+        )
+
+    def test_should_reject_text_too_dense_for_total_chunk_duration(self):
+        audio = speech_band_audio(4.0, total_seconds=4.0)
+
+        self.assertFalse(
+            should_keep_result(
+                {
+                    "text": (
+                        "one two three four five six seven eight nine ten eleven twelve "
+                        "thirteen fourteen fifteen sixteen seventeen eighteen nineteen "
+                        "twenty twenty one twenty two twenty three twenty four twenty five"
+                    )
+                },
+                audio=audio,
+                profile=ASR_AUDIO_PROFILE_LIVE,
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

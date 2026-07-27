@@ -50,7 +50,7 @@ from dictation_debug import (
     json_safe,
 )
 from dictation_clipboard import copied_dictation_notification_message
-from dictation_feedback import DictationFeedback
+from dictation_feedback import DictationFeedback, hud_estimated_processing_seconds
 from dictation_language import (
     DICTATION_LANGUAGE_ENGLISH,
     dictation_allowed_result_languages,
@@ -816,7 +816,6 @@ class LWhisDictation(rumps.App):
             return
         self._processing = True
         self._pending_state = "processing"
-        self._dictation_feedback.show_processing()
         should_show_done = False
         try:
             self._log(f"[dictation] transcribe preparing frames={len(self._frames)}")
@@ -834,6 +833,12 @@ class LWhisDictation(rumps.App):
                     f"ratio={audio_metrics['speech_activity_ratio']:.3f}"
                 )
                 return
+            expected_processing_seconds = hud_estimated_processing_seconds(
+                audio_metrics["audio_duration_seconds"]
+            )
+            self._dictation_feedback.show_processing(
+                expected_seconds=expected_processing_seconds
+            )
             beam_available = whisper_backend.beam_search_available()
             decode_label = dictation_decode_label(beam_available=beam_available)
             asr_language = dictation_asr_language(language_mode)
@@ -841,7 +846,8 @@ class LWhisDictation(rumps.App):
             self._log(
                 f"[dictation] transcribe starting samples={len(audio)} "
                 f"model={DICTATION_MODEL_KEY} decode={decode_label} "
-                f"language_mode={language_mode} language={asr_language or 'auto'}"
+                f"language_mode={language_mode} language={asr_language or 'auto'} "
+                f"hud_expected={expected_processing_seconds:.2f}s"
             )
             if not self._dictation_model_loaded.wait(timeout=30):
                 self._pending_state = "idle"
@@ -960,7 +966,7 @@ class LWhisDictation(rumps.App):
                 )
             should_show_done = True
         finally:
-            self._dictation_feedback.hide_processing()
+            self._dictation_feedback.hide_processing(complete=should_show_done)
             if should_show_done:
                 self._pending_state = "done"
                 threading.Timer(0.8, lambda: setattr(self, "_pending_state", "idle")).start()
