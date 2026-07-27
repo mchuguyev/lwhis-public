@@ -9,18 +9,25 @@ from dictation_language import DICTATION_LANGUAGE_ENGLISH, dictation_language_fl
 
 
 HUD_WIDTH = 188.0
+HUD_LISTENING_TIMER_WIDTH = 224.0
 HUD_HEIGHT = 30.0
 HUD_GAP = 8.0
-HUD_MIN_WIDTH = 142.0
+HUD_MIN_WIDTH = 112.0
 HUD_HORIZONTAL_PADDING = 12.0
+HUD_TRAILING_PADDING = HUD_HORIZONTAL_PADDING * 1.3
+HUD_TIMER_LABEL_MIN_WIDTH = 32.0
+HUD_TIMER_LABEL_GAP = 8.0
 HUD_PULSE_INTERVAL_SECONDS = 0.05
 HUD_PULSE_STEPS = 32
 HUD_BACKGROUND_FILL_INSET = 2.0
-HUD_BACKGROUND_PROGRESS_CAP = 0.96
-HUD_COMPLETION_HOLD_SECONDS = 0.22
+HUD_BACKGROUND_PROGRESS_CAP = 0.99
+HUD_COMPLETION_HOLD_SECONDS = 0.0
 HUD_PROCESSING_DEFAULT_EXPECTED_SECONDS = 6.0
 HUD_PROCESSING_MIN_EXPECTED_SECONDS = 2.4
 HUD_PROCESSING_MAX_EXPECTED_SECONDS = 90.0
+HUD_PROCESSING_ESTIMATE_SCALE_MIN = 0.75
+HUD_PROCESSING_ESTIMATE_SCALE_MAX = 1.35
+HUD_PROCESSING_ESTIMATE_SCALE_SMOOTHING = 0.35
 HUD_STATE_LISTENING = "listening"
 HUD_STATE_PROCESSING = "processing"
 HUD_STATE_RESTARTING = "restarting"
@@ -75,7 +82,27 @@ def hud_frame_near_rect(anchor_rect, screen_rect, *, size=(HUD_WIDTH, HUD_HEIGHT
     return (x, y, width, height)
 
 
-def hud_label_for_state(state, *, language_mode=DICTATION_LANGUAGE_ENGLISH):
+def hud_recording_timer_label(elapsed_seconds):
+    try:
+        total_seconds = int(max(0.0, float(elapsed_seconds)))
+    except (TypeError, ValueError):
+        total_seconds = 0
+    minutes, seconds = divmod(total_seconds, 60)
+    return f"{minutes}:{seconds:02d}"
+
+
+def hud_timer_label_for_state(state, *, recording_elapsed_seconds=None):
+    if state != HUD_STATE_LISTENING or recording_elapsed_seconds is None:
+        return ""
+    return f"| {hud_recording_timer_label(recording_elapsed_seconds)}"
+
+
+def hud_label_for_state(
+    state,
+    *,
+    language_mode=DICTATION_LANGUAGE_ENGLISH,
+    recording_elapsed_seconds=None,
+):
     if state == HUD_STATE_LISTENING:
         return f"{HUD_LABELS[HUD_STATE_LISTENING]} {dictation_language_flag(language_mode)}"
     return HUD_LABELS.get(state, HUD_LABELS[HUD_STATE_PROCESSING])
@@ -83,35 +110,145 @@ def hud_label_for_state(state, *, language_mode=DICTATION_LANGUAGE_ENGLISH):
 
 def _estimated_label_width(text):
     width = 0.0
-    for char in str(text or ""):
+    text = str(text or "")
+    index = 0
+    while index < len(text):
+        char = text[index]
+        codepoint = ord(char)
+        if codepoint in (0x200D, 0xFE0E, 0xFE0F):
+            index += 1
+            continue
+        if 0x1F1E6 <= codepoint <= 0x1F1FF:
+            width += 18.0
+            if index + 1 < len(text) and 0x1F1E6 <= ord(text[index + 1]) <= 0x1F1FF:
+                index += 2
+            else:
+                index += 1
+            continue
         if char.isspace():
             width += 4.0
         elif char == ".":
-            width += 3.5
+            width += 3.2
+        elif char == ":":
+            width += 3.4
+        elif char == "|":
+            width += 4.4
+        elif char.isdigit():
+            width += 6.4
         elif ord(char) > 127:
             width += 18.0
-        else:
+        elif char in "ijlrtfI":
+            width += 4.4
+        elif char.isupper():
             width += 7.4
+        else:
+            width += 6.8
+        index += 1
     return width
 
 
-def hud_size_for_state(state, *, language_mode=DICTATION_LANGUAGE_ENGLISH):
-    label_width = _estimated_label_width(hud_label_for_state(state, language_mode=language_mode))
-    width = label_width + HUD_HORIZONTAL_PADDING * 2.0
-    width = max(HUD_MIN_WIDTH, min(HUD_WIDTH, width))
+def hud_text_width(text, *, measured_width=None):
+    if not text:
+        return 0.0
+    try:
+        width = float(measured_width)
+    except (TypeError, ValueError):
+        width = _estimated_label_width(text)
+    return max(1.0, float(math.ceil(width + 1.0)))
+
+
+def hud_timer_label_width(timer_text, *, measured_width=None):
+    if not timer_text:
+        return 0.0
+    return max(HUD_TIMER_LABEL_MIN_WIDTH, hud_text_width(timer_text, measured_width=measured_width))
+
+
+def hud_size_for_state(
+    state,
+    *,
+    language_mode=DICTATION_LANGUAGE_ENGLISH,
+    recording_elapsed_seconds=None,
+    label_text_width=None,
+    timer_text_width=None,
+):
+    label_text = hud_label_for_state(
+        state,
+        language_mode=language_mode,
+        recording_elapsed_seconds=recording_elapsed_seconds,
+    )
+    timer_text = hud_timer_label_for_state(
+        state,
+        recording_elapsed_seconds=recording_elapsed_seconds,
+    )
+    label_width = hud_text_width(label_text, measured_width=label_text_width)
+    timer_width = hud_timer_label_width(timer_text, measured_width=timer_text_width)
+    content_width = label_width
+    if timer_width > 0.0:
+        content_width += HUD_TIMER_LABEL_GAP + timer_width
+    width = content_width + HUD_HORIZONTAL_PADDING + HUD_TRAILING_PADDING
+    max_width = (
+        HUD_LISTENING_TIMER_WIDTH
+        if state == HUD_STATE_LISTENING and recording_elapsed_seconds is not None
+        else HUD_WIDTH
+    )
+    width = max(HUD_MIN_WIDTH, min(max_width, width))
     width = math.ceil(width / 2.0) * 2.0
     return (float(width), HUD_HEIGHT)
 
 
-def hud_label_frame(*, width=HUD_WIDTH, height=HUD_HEIGHT, horizontal_padding=HUD_HORIZONTAL_PADDING):
+def hud_label_frame(
+    *,
+    width=HUD_WIDTH,
+    height=HUD_HEIGHT,
+    horizontal_padding=HUD_HORIZONTAL_PADDING,
+    trailing_padding=HUD_TRAILING_PADDING,
+    timer_visible=False,
+    timer_width=HUD_TIMER_LABEL_MIN_WIDTH,
+):
     label_height = min(float(height) - 4.0, 20.0)
     y = max(0.0, (float(height) - label_height) / 2.0 - 2.0)
+    available_width = max(
+        1.0,
+        float(width) - float(horizontal_padding) - float(trailing_padding),
+    )
+    if timer_visible:
+        available_width = max(
+            1.0,
+            available_width - float(timer_width) - HUD_TIMER_LABEL_GAP,
+        )
     return (
         float(horizontal_padding),
         y,
-        max(1.0, float(width) - float(horizontal_padding) * 2.0),
+        available_width,
         label_height,
     )
+
+
+def hud_timer_label_frame(
+    *,
+    width=HUD_WIDTH,
+    height=HUD_HEIGHT,
+    horizontal_padding=HUD_HORIZONTAL_PADDING,
+    trailing_padding=HUD_TRAILING_PADDING,
+    timer_width=HUD_TIMER_LABEL_MIN_WIDTH,
+):
+    label_height = min(float(height) - 4.0, 20.0)
+    y = max(0.0, (float(height) - label_height) / 2.0 - 2.0)
+    timer_width = max(1.0, float(timer_width))
+    x = max(float(horizontal_padding), float(width) - float(trailing_padding) - timer_width)
+    return (x, y, timer_width, label_height)
+
+
+def _measured_text_width(text, font, ns_string, ns_font_attribute_name):
+    if not text:
+        return 0.0
+    try:
+        size = ns_string.stringWithString_(str(text)).sizeWithAttributes_(
+            {ns_font_attribute_name: font}
+        )
+        return float(size.width)
+    except Exception:
+        return None
 
 
 def hud_style_for_state(state):
@@ -146,10 +283,15 @@ def hud_estimated_processing_seconds(audio_duration_seconds):
         duration = max(0.0, float(audio_duration_seconds))
     except (TypeError, ValueError):
         duration = 0.0
-    short_audio = min(duration, 10.0)
-    medium_audio = min(max(0.0, duration - 10.0), 20.0)
-    long_audio = max(0.0, duration - 30.0)
-    estimate = 1.2 + short_audio * 0.45 + medium_audio * 0.30 + long_audio * 0.55
+    early_audio = min(duration, 20.0)
+    middle_tail = min(max(0.0, duration - 20.0), 60.0)
+    long_tail = max(0.0, duration - 80.0)
+    estimate = (
+        3.15
+        + early_audio * 0.23
+        + middle_tail * 0.10
+        + long_tail * 0.18
+    )
     return max(
         HUD_PROCESSING_MIN_EXPECTED_SECONDS,
         min(HUD_PROCESSING_MAX_EXPECTED_SECONDS, estimate),
@@ -164,6 +306,42 @@ def hud_clamped_processing_seconds(expected_seconds):
     return max(
         HUD_PROCESSING_MIN_EXPECTED_SECONDS,
         min(HUD_PROCESSING_MAX_EXPECTED_SECONDS, expected),
+    )
+
+
+def hud_updated_processing_estimate_scale(
+    current_scale,
+    base_expected_seconds,
+    actual_processing_seconds,
+    *,
+    smoothing=HUD_PROCESSING_ESTIMATE_SCALE_SMOOTHING,
+):
+    try:
+        current = float(current_scale)
+    except (TypeError, ValueError):
+        current = 1.0
+    current = max(
+        HUD_PROCESSING_ESTIMATE_SCALE_MIN,
+        min(HUD_PROCESSING_ESTIMATE_SCALE_MAX, current),
+    )
+    try:
+        base_expected = float(base_expected_seconds)
+        actual_processing = float(actual_processing_seconds)
+    except (TypeError, ValueError):
+        return current
+    if base_expected <= 0.0 or actual_processing <= 0.0:
+        return current
+    observed_scale = max(
+        HUD_PROCESSING_ESTIMATE_SCALE_MIN,
+        min(HUD_PROCESSING_ESTIMATE_SCALE_MAX, actual_processing / base_expected),
+    )
+    smoothing = max(0.0, min(1.0, float(smoothing)))
+    return max(
+        HUD_PROCESSING_ESTIMATE_SCALE_MIN,
+        min(
+            HUD_PROCESSING_ESTIMATE_SCALE_MAX,
+            current + (observed_scale - current) * smoothing,
+        ),
     )
 
 
@@ -257,6 +435,7 @@ class DictationFeedback:
         self._log = log
         self._panel = None
         self._label = None
+        self._timer_label = None
         self._generation = 0
         self._lock = threading.Lock()
         self._pulse_timer = None
@@ -264,6 +443,8 @@ class DictationFeedback:
         self._background_fill = None
         self._processing_started_at = None
         self._processing_expected_seconds = HUD_PROCESSING_DEFAULT_EXPECTED_SECONDS
+        self._listening_started_at = None
+        self._listening_language_mode = DICTATION_LANGUAGE_ENGLISH
 
     def show_listening(self, language_mode=DICTATION_LANGUAGE_ENGLISH):
         self._request_state(HUD_STATE_LISTENING, language_mode=language_mode)
@@ -341,6 +522,7 @@ class DictationFeedback:
                 NSColor,
                 NSEvent,
                 NSFont,
+                NSFontAttributeName,
                 NSMakeRect,
                 NSPanel,
                 NSScreen,
@@ -352,10 +534,49 @@ class DictationFeedback:
                 NSWindowStyleMaskNonactivatingPanel,
                 NSStatusWindowLevel,
             )
+            from Foundation import NSString
 
-            text = hud_label_for_state(state, language_mode=language_mode)
-            width, height = hud_size_for_state(state, language_mode=language_mode)
+            self._prepare_listening_timer(state, language_mode)
             self._prepare_processing_progress(state, processing_expected_seconds)
+            recording_elapsed_seconds = self._current_recording_elapsed_seconds(state)
+            text = hud_label_for_state(
+                state,
+                language_mode=language_mode,
+                recording_elapsed_seconds=recording_elapsed_seconds,
+            )
+            timer_text = hud_timer_label_for_state(
+                state,
+                recording_elapsed_seconds=recording_elapsed_seconds,
+            )
+            timer_visible = bool(timer_text)
+            label_font = NSFont.boldSystemFontOfSize_(12.0)
+            try:
+                timer_font = NSFont.systemFontOfSize_weight_(12.0, -0.35)
+            except Exception:
+                timer_font = NSFont.systemFontOfSize_(12.0)
+            label_text_width = _measured_text_width(
+                text,
+                label_font,
+                NSString,
+                NSFontAttributeName,
+            )
+            timer_text_width = _measured_text_width(
+                timer_text,
+                timer_font,
+                NSString,
+                NSFontAttributeName,
+            )
+            timer_label_width = hud_timer_label_width(
+                timer_text,
+                measured_width=timer_text_width,
+            )
+            width, height = hud_size_for_state(
+                state,
+                language_mode=language_mode,
+                recording_elapsed_seconds=recording_elapsed_seconds,
+                label_text_width=label_text_width,
+                timer_text_width=timer_text_width,
+            )
             point = NSEvent.mouseLocation()
             frame = hud_frame_near_rect(
                 (float(point.x), float(point.y), 1.0, 1.0),
@@ -398,14 +619,21 @@ class DictationFeedback:
                     progress_fraction=0.0,
                 )
                 label = NSTextField.alloc().initWithFrame_(
-                    NSMakeRect(*hud_label_frame(width=width, height=height))
+                    NSMakeRect(
+                        *hud_label_frame(
+                            width=width,
+                            height=height,
+                            timer_visible=timer_visible,
+                            timer_width=timer_label_width,
+                        )
+                    )
                 )
                 label.setStringValue_(text)
                 label.setBezeled_(False)
                 label.setDrawsBackground_(False)
                 label.setEditable_(False)
                 label.setSelectable_(False)
-                label.setFont_(NSFont.boldSystemFontOfSize_(12.0))
+                label.setFont_(label_font)
                 label.setTextColor_(NSColor.whiteColor().colorWithAlphaComponent_(0.96))
                 cell = label.cell()
                 if cell is not None:
@@ -413,8 +641,32 @@ class DictationFeedback:
                     cell.setWraps_(False)
                     cell.setScrollable_(True)
                 content.addSubview_(label)
+                timer_label = NSTextField.alloc().initWithFrame_(
+                    NSMakeRect(
+                        *hud_timer_label_frame(
+                            width=width,
+                            height=height,
+                            timer_width=timer_label_width,
+                        )
+                    )
+                )
+                timer_label.setStringValue_(timer_text)
+                timer_label.setBezeled_(False)
+                timer_label.setDrawsBackground_(False)
+                timer_label.setEditable_(False)
+                timer_label.setSelectable_(False)
+                timer_label.setFont_(timer_font)
+                timer_label.setTextColor_(NSColor.whiteColor().colorWithAlphaComponent_(0.78))
+                timer_cell = timer_label.cell()
+                if timer_cell is not None:
+                    timer_cell.setUsesSingleLineMode_(True)
+                    timer_cell.setWraps_(False)
+                    timer_cell.setScrollable_(True)
+                timer_label.setHidden_(not timer_visible)
+                content.addSubview_(timer_label)
                 self._panel.setContentView_(content)
                 self._label = label
+                self._timer_label = timer_label
             elif self._panel.contentView() is not None:
                 content = self._panel.contentView()
                 content.setFrame_(NSMakeRect(0, 0, width, height))
@@ -431,8 +683,29 @@ class DictationFeedback:
                     progress_fraction=0.0,
                 )
             if self._label is not None:
-                self._label.setFrame_(NSMakeRect(*hud_label_frame(width=width, height=height)))
+                self._label.setFrame_(
+                    NSMakeRect(
+                        *hud_label_frame(
+                            width=width,
+                            height=height,
+                            timer_visible=timer_visible,
+                            timer_width=timer_label_width,
+                        )
+                    )
+                )
                 self._label.setStringValue_(text)
+            if self._timer_label is not None:
+                self._timer_label.setFrame_(
+                    NSMakeRect(
+                        *hud_timer_label_frame(
+                            width=width,
+                            height=height,
+                            timer_width=timer_label_width,
+                        )
+                    )
+                )
+                self._timer_label.setStringValue_(timer_text)
+                self._timer_label.setHidden_(not timer_visible)
             self._panel.setFrame_display_(NSMakeRect(*frame), True)
             self._panel.orderFrontRegardless()
             self._start_pulse(state)
@@ -515,6 +788,29 @@ class DictationFeedback:
             return
         self._processing_expected_seconds = hud_clamped_processing_seconds(expected_seconds)
 
+    def _prepare_listening_timer(self, state, language_mode):
+        if state != HUD_STATE_LISTENING:
+            self._listening_started_at = None
+            self._listening_language_mode = DICTATION_LANGUAGE_ENGLISH
+            return
+        self._listening_started_at = time.monotonic()
+        self._listening_language_mode = language_mode
+
+    def _current_recording_elapsed_seconds(self, state):
+        if state != HUD_STATE_LISTENING or self._listening_started_at is None:
+            return None
+        return time.monotonic() - self._listening_started_at
+
+    def _update_listening_timer_label(self, state):
+        if state != HUD_STATE_LISTENING or self._timer_label is None:
+            return
+        elapsed = self._current_recording_elapsed_seconds(state)
+        if elapsed is None:
+            return
+        self._timer_label.setStringValue_(
+            hud_timer_label_for_state(state, recording_elapsed_seconds=elapsed)
+        )
+
     def _current_background_progress_fraction(self, state):
         if state != HUD_STATE_PROCESSING or self._processing_started_at is None:
             return 0.0
@@ -525,6 +821,9 @@ class DictationFeedback:
 
     def _complete_and_hide_hud(self, generation):
         self._cancel_pulse_timer()
+        if HUD_COMPLETION_HOLD_SECONDS <= 0.0:
+            self._hide_hud_if_current(generation)
+            return
         try:
             from AppKit import NSColor, NSMakeRect
 
@@ -592,6 +891,7 @@ class DictationFeedback:
             )
             frame = content.frame()
             pulse_fraction = hud_pulse_fraction(self._pulse_step)
+            self._update_listening_timer_label(state)
             self._apply_background_progress(
                 NSColor,
                 NSMakeRect,
@@ -615,11 +915,15 @@ class DictationFeedback:
         self._cancel_pulse_timer()
         self._processing_started_at = None
         self._processing_expected_seconds = HUD_PROCESSING_DEFAULT_EXPECTED_SECONDS
+        self._listening_started_at = None
+        self._listening_language_mode = DICTATION_LANGUAGE_ENGLISH
         if self._panel is None:
             return
         try:
             if self._background_fill is not None:
                 self._background_fill.setHidden_(True)
+            if self._timer_label is not None:
+                self._timer_label.setHidden_(True)
             content = self._panel.contentView()
             if content is not None and content.layer() is not None:
                 content.layer().removeAllAnimations()

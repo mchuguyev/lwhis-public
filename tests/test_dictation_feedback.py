@@ -2,6 +2,7 @@ import unittest
 
 from dictation_feedback import (
     DictationFeedback,
+    HUD_TRAILING_PADDING,
     HUD_STATE_LISTENING,
     HUD_STATE_LOADING,
     HUD_STATE_PROCESSING,
@@ -16,9 +17,14 @@ from dictation_feedback import (
     hud_label_for_state,
     hud_label_frame,
     hud_pulse_fraction,
+    hud_recording_timer_label,
     hud_resolved_style_for_state,
     hud_size_for_state,
     hud_style_for_state,
+    hud_timer_label_for_state,
+    hud_timer_label_width,
+    hud_timer_label_frame,
+    hud_updated_processing_estimate_scale,
 )
 from dictation_language import DICTATION_LANGUAGE_ENGLISH_RUSSIAN
 
@@ -65,6 +71,28 @@ class DictationFeedbackTests(unittest.TestCase):
             ),
             "🎙 Listening... 🇺🇸🇷🇺",
         )
+
+    def test_listening_timer_is_separate_from_flag_label(self):
+        self.assertEqual(
+            hud_label_for_state(
+                HUD_STATE_LISTENING,
+                language_mode=DICTATION_LANGUAGE_ENGLISH_RUSSIAN,
+                recording_elapsed_seconds=65.8,
+            ),
+            "🎙 Listening... 🇺🇸🇷🇺",
+        )
+        self.assertEqual(
+            hud_timer_label_for_state(
+                HUD_STATE_LISTENING,
+                recording_elapsed_seconds=65.8,
+            ),
+            "| 1:05",
+        )
+
+    def test_recording_timer_label_clamps_and_pads_seconds(self):
+        self.assertEqual(hud_recording_timer_label(-1.0), "0:00")
+        self.assertEqual(hud_recording_timer_label(7.8), "0:07")
+        self.assertEqual(hud_recording_timer_label(125.0), "2:05")
 
     def test_show_listening_passes_language_mode_to_state_request(self):
         feedback = DictationFeedback()
@@ -129,15 +157,36 @@ class DictationFeedbackTests(unittest.TestCase):
     def test_hud_label_frame_keeps_text_vertically_centered_inside_panel(self):
         frame = hud_label_frame(width=188.0, height=30.0)
 
-        self.assertEqual(frame, (12.0, 3.0, 164.0, 20.0))
+        self.assertEqual(frame, (12.0, 3.0, 160.4, 20.0))
+
+    def test_hud_label_frame_reserves_space_for_separate_timer(self):
+        timer_width = hud_timer_label_width("| 1:05")
+        label = hud_label_frame(
+            width=196.0,
+            height=30.0,
+            timer_visible=True,
+            timer_width=timer_width,
+        )
+        timer = hud_timer_label_frame(width=196.0, height=30.0, timer_width=timer_width)
+
+        self.assertEqual(label, (12.0, 3.0, 128.4, 20.0))
+        self.assertEqual(timer, (148.4, 3.0, 32.0, 20.0))
+        self.assertAlmostEqual(196.0 - timer[0] - timer[2], HUD_TRAILING_PADDING)
 
     def test_hud_size_keeps_listening_and_processing_labels_inside_panel(self):
         listening = hud_size_for_state(HUD_STATE_LISTENING)
+        listening_with_timer = hud_size_for_state(
+            HUD_STATE_LISTENING,
+            language_mode=DICTATION_LANGUAGE_ENGLISH_RUSSIAN,
+            recording_elapsed_seconds=65.0,
+        )
         processing = hud_size_for_state(HUD_STATE_PROCESSING)
 
         self.assertEqual(listening[1], 30.0)
+        self.assertEqual(listening_with_timer[1], 30.0)
         self.assertEqual(processing[1], 30.0)
         self.assertLessEqual(listening[0], 188.0)
+        self.assertLessEqual(listening_with_timer[0], 196.0)
         self.assertLessEqual(processing[0], 188.0)
 
     def test_hud_style_includes_base_and_pulse_colors(self):
@@ -195,11 +244,22 @@ class DictationFeedbackTests(unittest.TestCase):
         medium = hud_estimated_processing_seconds(20.0)
         long = hud_estimated_processing_seconds(60.0)
 
-        self.assertGreater(short, 2.4)
+        self.assertAlmostEqual(short, 4.07)
+        self.assertAlmostEqual(medium, 7.75)
+        self.assertAlmostEqual(long, 11.75)
         self.assertGreater(medium, short)
         self.assertLess(medium, 9.0)
         self.assertGreater(long, medium)
         self.assertLessEqual(long, 90.0)
+
+    def test_updated_processing_estimate_scale_tracks_recent_elapsed_time(self):
+        slower = hud_updated_processing_estimate_scale(1.0, 6.0, 9.0)
+        faster = hud_updated_processing_estimate_scale(1.0, 8.0, 4.0)
+
+        self.assertGreater(slower, 1.0)
+        self.assertLessEqual(slower, 1.35)
+        self.assertLess(faster, 1.0)
+        self.assertGreaterEqual(faster, 0.75)
 
     def test_clamped_processing_seconds_keeps_estimate_in_bounds(self):
         self.assertEqual(hud_clamped_processing_seconds(0.1), 2.4)
@@ -214,8 +274,8 @@ class DictationFeedbackTests(unittest.TestCase):
         self.assertEqual(fractions[0], 0.0)
         self.assertLess(fractions[0], fractions[1])
         self.assertLess(fractions[1], fractions[2])
-        self.assertEqual(fractions[3], 0.96)
-        self.assertEqual(fractions[4], 0.96)
+        self.assertEqual(fractions[3], 0.99)
+        self.assertEqual(fractions[4], 0.99)
 
     def test_background_fill_frame_uses_whole_hud_height(self):
         frame = hud_background_fill_frame(188.0, 30.0, 0.5)

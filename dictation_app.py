@@ -50,7 +50,12 @@ from dictation_debug import (
     json_safe,
 )
 from dictation_clipboard import copied_dictation_notification_message
-from dictation_feedback import DictationFeedback, hud_estimated_processing_seconds
+from dictation_feedback import (
+    DictationFeedback,
+    hud_clamped_processing_seconds,
+    hud_estimated_processing_seconds,
+    hud_updated_processing_estimate_scale,
+)
 from dictation_language import (
     DICTATION_LANGUAGE_ENGLISH,
     dictation_allowed_result_languages,
@@ -161,6 +166,7 @@ class LWhisDictation(rumps.App):
             log=self._log,
         )
         self._dictation_feedback = DictationFeedback(log=self._log)
+        self._hud_processing_estimate_scale = 1.0
 
         super().__init__(
             self._app_mode.app_name,
@@ -817,6 +823,9 @@ class LWhisDictation(rumps.App):
         self._processing = True
         self._pending_state = "processing"
         should_show_done = False
+        processing_started_at = None
+        base_processing_seconds = None
+        expected_processing_seconds = None
         try:
             self._log(f"[dictation] transcribe preparing frames={len(self._frames)}")
             audio = downmix_to_mono(np.concatenate(self._frames, axis=0))
@@ -833,9 +842,13 @@ class LWhisDictation(rumps.App):
                     f"ratio={audio_metrics['speech_activity_ratio']:.3f}"
                 )
                 return
-            expected_processing_seconds = hud_estimated_processing_seconds(
+            base_processing_seconds = hud_estimated_processing_seconds(
                 audio_metrics["audio_duration_seconds"]
             )
+            expected_processing_seconds = hud_clamped_processing_seconds(
+                base_processing_seconds * self._hud_processing_estimate_scale
+            )
+            processing_started_at = time.monotonic()
             self._dictation_feedback.show_processing(
                 expected_seconds=expected_processing_seconds
             )
@@ -847,7 +860,8 @@ class LWhisDictation(rumps.App):
                 f"[dictation] transcribe starting samples={len(audio)} "
                 f"model={DICTATION_MODEL_KEY} decode={decode_label} "
                 f"language_mode={language_mode} language={asr_language or 'auto'} "
-                f"hud_expected={expected_processing_seconds:.2f}s"
+                f"hud_expected={expected_processing_seconds:.2f}s "
+                f"hud_scale={self._hud_processing_estimate_scale:.2f}"
             )
             if not self._dictation_model_loaded.wait(timeout=30):
                 self._pending_state = "idle"
@@ -964,6 +978,26 @@ class LWhisDictation(rumps.App):
                     language_mode=language_mode,
                     fallback_metadata=fallback_metadata,
                 )
+                if (
+                    processing_started_at is not None
+                    and base_processing_seconds is not None
+                    and expected_processing_seconds is not None
+                ):
+                    processing_elapsed = time.monotonic() - processing_started_at
+                    previous_hud_scale = self._hud_processing_estimate_scale
+                    self._hud_processing_estimate_scale = hud_updated_processing_estimate_scale(
+                        self._hud_processing_estimate_scale,
+                        base_processing_seconds,
+                        processing_elapsed,
+                    )
+                    self._log(
+                        "[dictation] transcribe completed "
+                        f"elapsed={processing_elapsed:.2f}s "
+                        f"audio_duration={audio_metrics['audio_duration_seconds']:.2f}s "
+                        f"hud_expected={expected_processing_seconds:.2f}s "
+                        f"hud_scale={previous_hud_scale:.2f}->{self._hud_processing_estimate_scale:.2f} "
+                        f"kept={bool(kept)}"
+                    )
             should_show_done = True
         finally:
             self._dictation_feedback.hide_processing(complete=should_show_done)
