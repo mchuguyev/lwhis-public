@@ -101,6 +101,31 @@ class DictationRestartWiringTests(unittest.TestCase):
         self.assertIn("copy_text_to_clipboard(", source)
         self.assertIn("copied_dictation_notification_message(", source)
 
+    def test_transcribe_hides_processing_hud_before_pasting_text(self):
+        source = (ROOT / "dictation_app.py").read_text()
+        tree = ast.parse(source)
+        transcribe = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "_transcribe"
+        )
+        direct_insert_calls = [
+            node for node in ast.walk(transcribe)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "_insert"
+        ]
+        hidden_insert_calls = [
+            node for node in ast.walk(transcribe)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "_insert_after_hiding_processing_hud"
+        ]
+
+        self.assertEqual(direct_insert_calls, [])
+        self.assertEqual(len(hidden_insert_calls), 2)
+        self.assertIn("hide_processing(wait=True)", source)
+        self.assertIn("DICTATION_HUD_HIDE_TO_PASTE_SETTLE_SECONDS", source)
+
     def test_restart_releases_lock_before_quitting(self):
         source = (ROOT / "dictation_app.py").read_text()
 

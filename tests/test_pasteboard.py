@@ -1,6 +1,8 @@
 import unittest
 
 from pasteboard import (
+    CLIPBOARD_SETTLE_SECONDS,
+    PASTE_COMPLETION_WAIT_SECONDS,
     copy_text_to_clipboard,
     paste_text,
     pasteboard_snapshot,
@@ -114,6 +116,8 @@ class PasteboardTests(unittest.TestCase):
 
         self.assertTrue(ok)
         self.assertIn((("pbcopy",), b"new transcript"), events)
+        self.assertIn(("sleep", CLIPBOARD_SETTLE_SECONDS), events)
+        self.assertIn(("sleep", PASTE_COMPLETION_WAIT_SECONDS), events)
         self.assertIn(("restore", snapshot), events)
 
     def test_failed_paste_shortcut_restores_original_clipboard_snapshot(self):

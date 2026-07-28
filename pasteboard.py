@@ -4,7 +4,8 @@ import time
 
 
 CLIPBOARD_SETTLE_SECONDS = 0.08
-PASTE_COMPLETION_WAIT_SECONDS = 0.5
+PASTE_SHORTCUT_KEY_HOLD_SECONDS = 0.03
+PASTE_COMPLETION_WAIT_SECONDS = 1.2
 VIRTUAL_KEY_V = 9
 CG_HID_EVENT_TAP = 0
 CG_EVENT_FLAG_MASK_COMMAND = 1 << 20
@@ -151,7 +152,7 @@ def accessibility_permission_alert(*, trusted, settings_opened):
     }
 
 
-def post_paste_shortcut():
+def post_paste_shortcut(sleep=time.sleep):
     app_services = _application_services()
     cf = _core_foundation()
     app_services.CGEventCreateKeyboardEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool]
@@ -169,9 +170,11 @@ def post_paste_shortcut():
         return False
 
     try:
-        for event in events:
-            app_services.CGEventSetFlags(event, CG_EVENT_FLAG_MASK_COMMAND)
-            app_services.CGEventPost(CG_HID_EVENT_TAP, event)
+        app_services.CGEventSetFlags(events[0], CG_EVENT_FLAG_MASK_COMMAND)
+        app_services.CGEventPost(CG_HID_EVENT_TAP, events[0])
+        sleep(PASTE_SHORTCUT_KEY_HOLD_SECONDS)
+        app_services.CGEventSetFlags(events[1], CG_EVENT_FLAG_MASK_COMMAND)
+        app_services.CGEventPost(CG_HID_EVENT_TAP, events[1])
         return True
     finally:
         for event in events:

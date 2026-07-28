@@ -26,7 +26,7 @@ from dictation_feedback import (
     hud_timer_label_frame,
     hud_updated_processing_estimate_scale,
 )
-from dictation_language import DICTATION_LANGUAGE_ENGLISH_RUSSIAN
+from dictation_language import DICTATION_LANGUAGE_ENGLISH, DICTATION_LANGUAGE_ENGLISH_RUSSIAN
 
 
 class DictationFeedbackTests(unittest.TestCase):
@@ -152,7 +152,20 @@ class DictationFeedbackTests(unittest.TestCase):
 
         feedback.hide_processing(complete=True)
 
-        self.assertEqual(calls, [(None, {"complete": True})])
+        self.assertEqual(calls, [(None, {"complete": True, "wait": False, "timeout": 0.25})])
+
+    def test_hide_processing_can_wait_until_main_thread_hide_applies(self):
+        feedback = DictationFeedback()
+        calls = []
+        feedback._apply_state = lambda *args, **kwargs: calls.append((args, kwargs))
+
+        completed = feedback.hide_processing(wait=True)
+
+        self.assertTrue(completed)
+        self.assertEqual(len(calls), 1)
+        args, kwargs = calls[0]
+        self.assertEqual(args[:3], (None, 1, DICTATION_LANGUAGE_ENGLISH))
+        self.assertFalse(kwargs["complete"])
 
     def test_hud_label_frame_keeps_text_vertically_centered_inside_panel(self):
         frame = hud_label_frame(width=188.0, height=30.0)
@@ -242,14 +255,17 @@ class DictationFeedbackTests(unittest.TestCase):
     def test_estimated_processing_seconds_scales_with_audio_duration(self):
         short = hud_estimated_processing_seconds(4.0)
         medium = hud_estimated_processing_seconds(20.0)
+        half_minute = hud_estimated_processing_seconds(30.0)
         long = hud_estimated_processing_seconds(60.0)
 
-        self.assertAlmostEqual(short, 4.07)
-        self.assertAlmostEqual(medium, 7.75)
-        self.assertAlmostEqual(long, 11.75)
+        self.assertAlmostEqual(short, 3.57)
+        self.assertAlmostEqual(medium, 6.79)
+        self.assertAlmostEqual(half_minute, 7.39)
+        self.assertAlmostEqual(long, 26.39)
         self.assertGreater(medium, short)
-        self.assertLess(medium, 9.0)
+        self.assertLess(half_minute, 8.0)
         self.assertGreater(long, medium)
+        self.assertGreater(long, 20.0)
         self.assertLessEqual(long, 90.0)
 
     def test_updated_processing_estimate_scale_tracks_recent_elapsed_time(self):

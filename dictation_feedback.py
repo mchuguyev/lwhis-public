@@ -28,6 +28,7 @@ HUD_PROCESSING_MAX_EXPECTED_SECONDS = 90.0
 HUD_PROCESSING_ESTIMATE_SCALE_MIN = 0.75
 HUD_PROCESSING_ESTIMATE_SCALE_MAX = 1.35
 HUD_PROCESSING_ESTIMATE_SCALE_SMOOTHING = 0.35
+HUD_HIDE_WAIT_SECONDS = 0.25
 HUD_STATE_LISTENING = "listening"
 HUD_STATE_PROCESSING = "processing"
 HUD_STATE_RESTARTING = "restarting"
@@ -283,14 +284,23 @@ def hud_estimated_processing_seconds(audio_duration_seconds):
         duration = max(0.0, float(audio_duration_seconds))
     except (TypeError, ValueError):
         duration = 0.0
-    early_audio = min(duration, 20.0)
-    middle_tail = min(max(0.0, duration - 20.0), 60.0)
-    long_tail = max(0.0, duration - 80.0)
+
+    tiny_audio = min(duration, 3.0)
+    short_tail = min(max(0.0, duration - 3.0), 7.0)
+    medium_tail = min(max(0.0, duration - 10.0), 10.0)
+    longish_tail = min(max(0.0, duration - 20.0), 20.0)
+    long_window_tail = min(max(0.0, duration - 40.0), 25.0)
+    extra_long_tail = min(max(0.0, duration - 65.0), 35.0)
+    very_long_tail = max(0.0, duration - 100.0)
     estimate = (
-        3.15
-        + early_audio * 0.23
-        + middle_tail * 0.10
-        + long_tail * 0.18
+        3.0
+        + tiny_audio * 0.15
+        + short_tail * 0.12
+        + medium_tail * 0.25
+        + longish_tail * 0.06
+        + long_window_tail * 0.92
+        + extra_long_tail * 0.35
+        + very_long_tail * 0.20
     )
     return max(
         HUD_PROCESSING_MIN_EXPECTED_SECONDS,
@@ -458,8 +468,8 @@ class DictationFeedback:
     def show_loading(self):
         self._request_state(HUD_STATE_LOADING)
 
-    def hide_processing(self, *, complete=False):
-        self._request_state(None, complete=complete)
+    def hide_processing(self, *, complete=False, wait=False, timeout=HUD_HIDE_WAIT_SECONDS):
+        return self._request_state(None, complete=complete, wait=wait, timeout=timeout)
 
     def _request_state(
         self,
@@ -468,19 +478,36 @@ class DictationFeedback:
         language_mode=DICTATION_LANGUAGE_ENGLISH,
         processing_expected_seconds=None,
         complete=False,
+        wait=False,
+        timeout=HUD_HIDE_WAIT_SECONDS,
     ):
         with self._lock:
             self._generation += 1
             generation = self._generation
-        on_main_thread(
-            lambda: self._apply_state(
+
+        def apply_state():
+            self._apply_state(
                 state,
                 generation,
                 language_mode,
                 processing_expected_seconds=processing_expected_seconds,
                 complete=complete,
             )
-        )
+
+        if not wait:
+            on_main_thread(apply_state)
+            return True
+
+        completed = threading.Event()
+
+        def apply_state_and_signal():
+            try:
+                apply_state()
+            finally:
+                completed.set()
+
+        on_main_thread(apply_state_and_signal)
+        return completed.wait(max(0.0, float(timeout)))
 
     def _generation_is_current(self, generation):
         with self._lock:

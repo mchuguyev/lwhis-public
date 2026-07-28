@@ -56,6 +56,11 @@ from dictation_feedback import (
     hud_estimated_processing_seconds,
     hud_updated_processing_estimate_scale,
 )
+from dictation_processing_estimate import (
+    DICTATION_REWARM_EXTRA_DEFAULT_SECONDS,
+    estimated_dictation_rewarm_extra_seconds,
+    updated_dictation_rewarm_extra_seconds,
+)
 from dictation_language import (
     DICTATION_LANGUAGE_ENGLISH,
     dictation_allowed_result_languages,
@@ -124,6 +129,8 @@ DICTATION_KEY_RELEASE_CONFIRM_SECONDS = 0.2
 DICTATION_STREAM_ABORT_TIMEOUT_SECONDS = 0.5
 DICTATION_STREAM_CLOSE_TIMEOUT_SECONDS = 1.0
 RESTART_QUIT_DELAY_SECONDS = 1.0
+DICTATION_MODEL_LOAD_TIMEOUT_SECONDS = 30.0
+DICTATION_HUD_HIDE_TO_PASTE_SETTLE_SECONDS = 0.12
 
 
 class LWhisDictation(rumps.App):
@@ -167,6 +174,9 @@ class LWhisDictation(rumps.App):
         )
         self._dictation_feedback = DictationFeedback(log=self._log)
         self._hud_processing_estimate_scale = 1.0
+        self._hud_rewarm_extra_seconds = DICTATION_REWARM_EXTRA_DEFAULT_SECONDS
+        self._dictation_warmup_started_at = None
+        self._last_asr_completed_wall_time = None
 
         super().__init__(
             self._app_mode.app_name,
@@ -771,11 +781,20 @@ class LWhisDictation(rumps.App):
         self._transcribe(language_mode=language_mode)
 
     def _warm_up(self):
+        started_at = time.monotonic()
+        self._dictation_warmup_started_at = started_at
         try:
             if self._warm_up_model(DICTATION_MODEL_KEY):
                 self._dictation_model_loaded.set()
+                warmup_elapsed = time.monotonic() - started_at
+                self._last_asr_completed_wall_time = time.time()
+                self._log(
+                    "[warmup] completed "
+                    f"model={DICTATION_MODEL_KEY} elapsed={warmup_elapsed:.2f}s"
+                )
         finally:
             self._startup_loading = False
+            self._dictation_warmup_started_at = None
             if not self._restart_hud_active and self._pending_state == "loading":
                 self._dictation_feedback.hide_processing()
                 self._pending_state = "idle"
@@ -811,6 +830,54 @@ class LWhisDictation(rumps.App):
             else:
                 os.environ["HF_HUB_OFFLINE"] = previous_offline
 
+    def _asr_server_healthy_for_estimate(self):
+        value = os.environ.get("LWHIS_ASR_DISABLE_SERVER", "").strip().lower()
+        if value in {"1", "true", "yes", "on"}:
+            return True
+        try:
+            from asr_server_process import is_asr_server_healthy
+
+            return is_asr_server_healthy(timeout=0.05)
+        except Exception:
+            return True
+
+    def _current_rewarm_estimate(self):
+        return estimated_dictation_rewarm_extra_seconds(
+            model_loaded=self._dictation_model_loaded.is_set(),
+            server_healthy=self._asr_server_healthy_for_estimate(),
+            warmup_started_at=self._dictation_warmup_started_at,
+            now_monotonic=time.monotonic(),
+            last_asr_completed_wall_time=self._last_asr_completed_wall_time,
+            now_wall_time=time.time(),
+            rewarm_extra_seconds=self._hud_rewarm_extra_seconds,
+        )
+
+    def _mark_asr_activity_completed(self):
+        self._last_asr_completed_wall_time = time.time()
+
+    def _update_rewarm_extra_estimate(
+        self,
+        *,
+        expected_without_rewarm_seconds,
+        actual_processing_seconds,
+        rewarm_reason,
+        fallback_ran,
+    ):
+        if rewarm_reason == "warm" or fallback_ran:
+            return
+        previous_extra = self._hud_rewarm_extra_seconds
+        self._hud_rewarm_extra_seconds = updated_dictation_rewarm_extra_seconds(
+            previous_extra,
+            expected_without_rewarm_seconds,
+            actual_processing_seconds,
+        )
+        if self._hud_rewarm_extra_seconds != previous_extra:
+            self._log(
+                "[dictation] rewarm estimate updated "
+                f"reason={rewarm_reason} "
+                f"extra={previous_extra:.2f}->{self._hud_rewarm_extra_seconds:.2f}"
+            )
+
     def _current_initial_prompt(self):
         return build_initial_prompt(self._prompt_glossary_terms)
 
@@ -825,7 +892,10 @@ class LWhisDictation(rumps.App):
         should_show_done = False
         processing_started_at = None
         base_processing_seconds = None
+        expected_without_rewarm_seconds = None
         expected_processing_seconds = None
+        rewarm_estimate = None
+        rewarm_extra_seconds = 0.0
         try:
             self._log(f"[dictation] transcribe preparing frames={len(self._frames)}")
             audio = downmix_to_mono(np.concatenate(self._frames, axis=0))
@@ -845,8 +915,13 @@ class LWhisDictation(rumps.App):
             base_processing_seconds = hud_estimated_processing_seconds(
                 audio_metrics["audio_duration_seconds"]
             )
-            expected_processing_seconds = hud_clamped_processing_seconds(
+            rewarm_estimate = self._current_rewarm_estimate()
+            rewarm_extra_seconds = rewarm_estimate.extra_seconds
+            expected_without_rewarm_seconds = (
                 base_processing_seconds * self._hud_processing_estimate_scale
+            )
+            expected_processing_seconds = hud_clamped_processing_seconds(
+                expected_without_rewarm_seconds + rewarm_extra_seconds
             )
             processing_started_at = time.monotonic()
             self._dictation_feedback.show_processing(
@@ -861,9 +936,11 @@ class LWhisDictation(rumps.App):
                 f"model={DICTATION_MODEL_KEY} decode={decode_label} "
                 f"language_mode={language_mode} language={asr_language or 'auto'} "
                 f"hud_expected={expected_processing_seconds:.2f}s "
-                f"hud_scale={self._hud_processing_estimate_scale:.2f}"
+                f"hud_scale={self._hud_processing_estimate_scale:.2f} "
+                f"hud_rewarm_extra={rewarm_extra_seconds:.2f}s "
+                f"hud_rewarm_reason={rewarm_estimate.reason}"
             )
-            if not self._dictation_model_loaded.wait(timeout=30):
+            if not self._dictation_model_loaded.wait(timeout=DICTATION_MODEL_LOAD_TIMEOUT_SECONDS):
                 self._pending_state = "idle"
                 self._log("[dictation] transcribe skipped: model load timeout")
                 return
@@ -895,6 +972,7 @@ class LWhisDictation(rumps.App):
                         language_mode=language_mode,
                     )
                 )
+                self._mark_asr_activity_completed()
                 text = result.get("text", "").strip()
                 fallback_metadata["first_language"] = (result or {}).get("language")
                 if should_keep_result(
@@ -904,7 +982,7 @@ class LWhisDictation(rumps.App):
                     allowed_languages=allowed_languages,
                 ):
                     kept = True
-                    self._insert(text)
+                    self._insert_after_hiding_processing_hud(text)
                     self._log(f"[dictation] transcribe inserted chars={len(text)}")
                 else:
                     fallback_language = dictation_fallback_asr_language(
@@ -937,6 +1015,7 @@ class LWhisDictation(rumps.App):
                                 language_override=fallback_language,
                             )
                         )
+                        self._mark_asr_activity_completed()
                         fallback_text = fallback_result.get("text", "").strip()
                         fallback_metadata["fallback_result_language"] = (
                             fallback_result or {}
@@ -950,7 +1029,7 @@ class LWhisDictation(rumps.App):
                             result = fallback_result
                             text = fallback_text
                             kept = True
-                            self._insert(text)
+                            self._insert_after_hiding_processing_hud(text)
                             self._log(
                                 "[dictation] language fallback inserted "
                                 f"chars={len(text)}"
@@ -981,20 +1060,31 @@ class LWhisDictation(rumps.App):
                 if (
                     processing_started_at is not None
                     and base_processing_seconds is not None
+                    and expected_without_rewarm_seconds is not None
                     and expected_processing_seconds is not None
                 ):
                     processing_elapsed = time.monotonic() - processing_started_at
                     previous_hud_scale = self._hud_processing_estimate_scale
+                    scale_elapsed = max(0.1, processing_elapsed - rewarm_extra_seconds)
                     self._hud_processing_estimate_scale = hud_updated_processing_estimate_scale(
                         self._hud_processing_estimate_scale,
                         base_processing_seconds,
-                        processing_elapsed,
+                        scale_elapsed,
+                    )
+                    rewarm_reason = rewarm_estimate.reason if rewarm_estimate else "warm"
+                    self._update_rewarm_extra_estimate(
+                        expected_without_rewarm_seconds=expected_without_rewarm_seconds,
+                        actual_processing_seconds=processing_elapsed,
+                        rewarm_reason=rewarm_reason,
+                        fallback_ran=bool(fallback_metadata["fallback_ran"]),
                     )
                     self._log(
                         "[dictation] transcribe completed "
                         f"elapsed={processing_elapsed:.2f}s "
                         f"audio_duration={audio_metrics['audio_duration_seconds']:.2f}s "
                         f"hud_expected={expected_processing_seconds:.2f}s "
+                        f"hud_rewarm_extra={rewarm_extra_seconds:.2f}s "
+                        f"hud_rewarm_reason={rewarm_reason} "
                         f"hud_scale={previous_hud_scale:.2f}->{self._hud_processing_estimate_scale:.2f} "
                         f"kept={bool(kept)}"
                     )
@@ -1075,6 +1165,12 @@ class LWhisDictation(rumps.App):
                 )
             except Exception:
                 pass
+
+    def _insert_after_hiding_processing_hud(self, text):
+        if not self._dictation_feedback.hide_processing(wait=True):
+            self._log("[dictation] hud hide before paste timed out")
+        time.sleep(DICTATION_HUD_HIDE_TO_PASTE_SETTLE_SECONDS)
+        self._insert(text)
 
 
 def run_app(*, mode=APP_MODE_DICTATION):
