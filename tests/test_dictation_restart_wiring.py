@@ -21,7 +21,7 @@ class DictationRestartWiringTests(unittest.TestCase):
         self.assertIn("DICTATION_MODEL_CHOICES", source)
         self.assertIn("_on_dictation_model_select", source)
         self.assertIn('rumps.MenuItem("⌨️ Shortcuts", callback=self._on_shortcuts_help)', source)
-        self.assertIn("dictation_shortcuts_help()", source)
+        self.assertIn("show_dictation_shortcuts_help(fallback_alert=rumps.alert)", source)
 
     def test_menu_restart_callback_requests_menu_restart(self):
         source = (ROOT / "dictation_app.py").read_text()

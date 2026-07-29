@@ -56,7 +56,7 @@ from dictation_feedback import (
     hud_estimated_processing_seconds,
     hud_updated_processing_estimate_scale,
 )
-from dictation_help import dictation_shortcuts_help
+from dictation_help import show_dictation_shortcuts_help
 from dictation_processing_estimate import (
     DICTATION_REWARM_EXTRA_DEFAULT_SECONDS,
     estimated_dictation_processing_seconds,
@@ -428,9 +428,8 @@ class LWhisDictation(rumps.App):
         self._start_model_warmup("model_select")
 
     def _on_shortcuts_help(self, _):
-        alert = dictation_shortcuts_help()
         try:
-            rumps.alert(alert["title"], alert["message"], ok=alert["ok"])
+            show_dictation_shortcuts_help(fallback_alert=rumps.alert)
         except Exception as exc:
             self._log(f"[dictation] shortcuts help unavailable: {exc}")
 
