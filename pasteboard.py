@@ -1,5 +1,6 @@
 import ctypes
 import subprocess
+import threading
 import time
 
 
@@ -246,6 +247,13 @@ def restore_pasteboard_snapshot(snapshot, *, pasteboard=None, item_factory=None)
         return False
 
 
+def schedule_delayed_restore(delay_seconds, callback):
+    timer = threading.Timer(max(0.0, float(delay_seconds)), callback)
+    timer.daemon = True
+    timer.start()
+    return timer
+
+
 def paste_text(
     text,
     run=subprocess.run,
@@ -256,6 +264,8 @@ def paste_text(
     post_paste_shortcut=post_paste_shortcut,
     snapshot_clipboard=pasteboard_snapshot,
     restore_clipboard=restore_pasteboard_snapshot,
+    wait_for_clipboard_restore=True,
+    schedule_restore=schedule_delayed_restore,
 ):
     def note(message):
         if log:
@@ -268,6 +278,18 @@ def paste_text(
 
     original_clipboard = snapshot_clipboard()
     copied_new_text = False
+
+    def restore_original_clipboard():
+        try:
+            restored = restore_clipboard(original_clipboard)
+        except Exception as exc:
+            note(f"[insert] paste shortcut posted; clipboard restore failed: {_as_text(exc)}")
+            return
+        if restored:
+            note("[insert] paste shortcut posted; clipboard restored")
+        else:
+            note("[insert] paste shortcut posted; clipboard restore failed")
+
     try:
         if not copy_text_to_clipboard(text, run, note):
             return False
@@ -277,11 +299,11 @@ def paste_text(
             restore_clipboard(original_clipboard)
             note("[insert] paste shortcut could not be posted; clipboard restored")
             return False
-        sleep(PASTE_COMPLETION_WAIT_SECONDS)
-        if restore_clipboard(original_clipboard):
-            note("[insert] paste shortcut posted; clipboard restored")
+        if wait_for_clipboard_restore:
+            sleep(PASTE_COMPLETION_WAIT_SECONDS)
+            restore_original_clipboard()
         else:
-            note("[insert] paste shortcut posted; clipboard restore failed")
+            schedule_restore(PASTE_COMPLETION_WAIT_SECONDS, restore_original_clipboard)
         return True
     except Exception as exc:
         if copied_new_text:

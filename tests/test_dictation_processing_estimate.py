@@ -4,6 +4,7 @@ import unittest
 from dictation_processing_estimate import (
     DICTATION_REWARM_EXTRA_DEFAULT_SECONDS,
     DICTATION_SERVER_START_EXTRA_SECONDS,
+    estimated_dictation_processing_seconds,
     estimated_dictation_rewarm_extra_seconds,
     updated_dictation_rewarm_extra_seconds,
     wall_times_are_different_local_days,
@@ -11,6 +12,30 @@ from dictation_processing_estimate import (
 
 
 class DictationProcessingEstimateTests(unittest.TestCase):
+    def test_full_model_keeps_base_processing_estimate(self):
+        estimate = estimated_dictation_processing_seconds(
+            model_key="large-v3",
+            base_seconds=3.0,
+        )
+
+        self.assertEqual(estimate, 3.0)
+
+    def test_turbo_model_scales_processing_estimate_down(self):
+        estimate = estimated_dictation_processing_seconds(
+            model_key="turbo",
+            base_seconds=3.0,
+        )
+
+        self.assertAlmostEqual(estimate, 1.26)
+
+    def test_turbo_model_keeps_short_estimate_readable(self):
+        estimate = estimated_dictation_processing_seconds(
+            model_key="turbo",
+            base_seconds=0.5,
+        )
+
+        self.assertEqual(estimate, 1.0)
+
     def test_pending_warmup_counts_remaining_rewarm_time(self):
         estimate = estimated_dictation_rewarm_extra_seconds(
             model_loaded=False,

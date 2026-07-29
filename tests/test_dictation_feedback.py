@@ -278,7 +278,7 @@ class DictationFeedbackTests(unittest.TestCase):
         self.assertGreaterEqual(faster, 0.75)
 
     def test_clamped_processing_seconds_keeps_estimate_in_bounds(self):
-        self.assertEqual(hud_clamped_processing_seconds(0.1), 2.4)
+        self.assertEqual(hud_clamped_processing_seconds(0.1), 1.0)
         self.assertEqual(hud_clamped_processing_seconds(120.0), 90.0)
 
     def test_background_progress_fraction_moves_left_to_right_without_restarting(self):
@@ -324,6 +324,14 @@ class DictationFeedbackTests(unittest.TestCase):
 
         feedback._hide_hud()
         self.assertIsNone(feedback._pulse_timer)
+
+    def test_processing_hud_starts_pulse_timer(self):
+        feedback = DictationFeedback()
+
+        feedback._start_pulse(HUD_STATE_PROCESSING)
+
+        self.assertIsNotNone(feedback._pulse_timer)
+        feedback._hide_hud()
 
 
 if __name__ == "__main__":

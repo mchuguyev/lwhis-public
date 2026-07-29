@@ -58,15 +58,27 @@ scripts/build_app.sh
 Expected: the script prints a built `LWhis Dictation.app/Contents/MacOS/LWhis Dictation`
 path. The app bundle is generated output and should not be committed.
 
-6. Ask the human to launch:
+6. Optional: create a Desktop shortcut when the human asks for one:
+
+```bash
+scripts/create_desktop_shortcut.sh
+```
+
+This creates a symlink from `~/Desktop/LWhis Dictation.app` to the built local
+app bundle. Use this script instead of copying the bundle to Desktop or writing
+one-off Finder/AppleScript snippets. It is safe to rerun when the existing
+shortcut already points to the same bundle, and it refuses to replace unrelated
+files.
+
+7. Ask the human to launch:
 
 ```bash
 /usr/bin/open -W -g -j "LWhis Dictation.app"
 ```
 
-7. Ask the human to grant Microphone and Accessibility permissions if macOS prompts.
+8. Ask the human to grant Microphone and Accessibility permissions if macOS prompts.
 
-8. Ask the human to test:
+9. Ask the human to test:
 
 - click into a text field;
 - hold right `Command`;

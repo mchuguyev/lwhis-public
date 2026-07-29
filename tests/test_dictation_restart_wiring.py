@@ -14,6 +14,15 @@ class DictationRestartWiringTests(unittest.TestCase):
         quit_index = source.index('rumps.MenuItem("⏻ Quit", callback=lambda _: rumps.quit_application())')
         self.assertLess(restart_index, quit_index)
 
+    def test_menu_exposes_model_picker_and_shortcuts_help(self):
+        source = (ROOT / "dictation_app.py").read_text()
+
+        self.assertIn("self._make_model_submenu(", source)
+        self.assertIn("DICTATION_MODEL_CHOICES", source)
+        self.assertIn("_on_dictation_model_select", source)
+        self.assertIn('rumps.MenuItem("⌨️ Shortcuts", callback=self._on_shortcuts_help)', source)
+        self.assertIn("dictation_shortcuts_help()", source)
+
     def test_menu_restart_callback_requests_menu_restart(self):
         source = (ROOT / "dictation_app.py").read_text()
         tree = ast.parse(source)
@@ -78,6 +87,21 @@ class DictationRestartWiringTests(unittest.TestCase):
 
         self.assertIn('self._pending_state == "loading"', source)
 
+    def test_model_switch_uses_generation_tracked_warmup(self):
+        source = (ROOT / "dictation_app.py").read_text()
+
+        self.assertIn("self._dictation_warmup_generation += 1", source)
+        self.assertIn("_model_warmup_is_current(", source)
+        self.assertIn('self._log(f"[warmup] starting model={model_key} reason={reason}")', source)
+        self.assertIn('"[dictation] model selected "', source)
+
+    def test_transcribe_uses_selected_model_key(self):
+        source = (ROOT / "dictation_app.py").read_text()
+
+        self.assertIn("model_key = self._dictation_model_key", source)
+        self.assertIn("model_repo=MODELS[model_key]", source)
+        self.assertIn("estimated_dictation_processing_seconds(", source)
+
     def test_restart_hud_hands_off_to_loading_when_warmup_is_still_running(self):
         source = (ROOT / "dictation_app.py").read_text()
 
@@ -114,17 +138,18 @@ class DictationRestartWiringTests(unittest.TestCase):
             and isinstance(node.func, ast.Attribute)
             and node.func.attr == "_insert"
         ]
-        hidden_insert_calls = [
+        hide_after_insert_calls = [
             node for node in ast.walk(transcribe)
             if isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "_insert_after_hiding_processing_hud"
+            and node.func.attr == "_insert_then_hide_processing_hud"
         ]
 
         self.assertEqual(direct_insert_calls, [])
-        self.assertEqual(len(hidden_insert_calls), 2)
-        self.assertIn("hide_processing(wait=True)", source)
-        self.assertIn("DICTATION_HUD_HIDE_TO_PASTE_SETTLE_SECONDS", source)
+        self.assertEqual(len(hide_after_insert_calls), 2)
+        self.assertNotIn("hide_processing(wait=True)", source)
+        self.assertIn("wait_for_clipboard_restore=False", source)
+        self.assertNotIn("DICTATION_HUD_HIDE_TO_PASTE_SETTLE_SECONDS", source)
 
     def test_restart_releases_lock_before_quitting(self):
         source = (ROOT / "dictation_app.py").read_text()

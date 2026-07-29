@@ -120,6 +120,44 @@ class PasteboardTests(unittest.TestCase):
         self.assertIn(("sleep", PASTE_COMPLETION_WAIT_SECONDS), events)
         self.assertIn(("restore", snapshot), events)
 
+    def test_successful_paste_can_defer_clipboard_restore_without_blocking(self):
+        events = []
+        snapshot = object()
+        scheduled = []
+
+        def run(command, **kwargs):
+            events.append((tuple(command), kwargs.get("input")))
+            return _RunResult()
+
+        def schedule(delay_seconds, callback):
+            events.append(("schedule", delay_seconds))
+            scheduled.append(callback)
+
+        ok = paste_text(
+            "new transcript",
+            run=run,
+            sleep=lambda seconds: events.append(("sleep", seconds)),
+            log=events.append,
+            is_accessibility_trusted=lambda: True,
+            post_paste_shortcut=lambda: events.append(("post", None)) or True,
+            snapshot_clipboard=lambda: events.append(("snapshot", None)) or snapshot,
+            restore_clipboard=lambda value: events.append(("restore", value)) or True,
+            wait_for_clipboard_restore=False,
+            schedule_restore=schedule,
+        )
+
+        self.assertTrue(ok)
+        self.assertIn((("pbcopy",), b"new transcript"), events)
+        self.assertIn(("sleep", CLIPBOARD_SETTLE_SECONDS), events)
+        self.assertNotIn(("sleep", PASTE_COMPLETION_WAIT_SECONDS), events)
+        self.assertIn(("schedule", PASTE_COMPLETION_WAIT_SECONDS), events)
+        self.assertNotIn(("restore", snapshot), events)
+
+        scheduled[0]()
+
+        self.assertIn(("restore", snapshot), events)
+        self.assertIn("[insert] paste shortcut posted; clipboard restored", events)
+
     def test_failed_paste_shortcut_restores_original_clipboard_snapshot(self):
         events = []
         logs = []

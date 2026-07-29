@@ -13,6 +13,8 @@ DICTATION_SERVER_START_EXTRA_SECONDS = 5.0
 DICTATION_IDLE_REWARM_THRESHOLD_SECONDS = 60.0 * 60.0
 DICTATION_IDLE_REWARM_FULL_SECONDS = 8.0 * 60.0 * 60.0
 DICTATION_REWARM_EXTRA_SMOOTHING = 0.35
+DICTATION_TURBO_PROCESSING_ESTIMATE_SCALE = 0.42
+DICTATION_TURBO_PROCESSING_ESTIMATE_MIN_SECONDS = 1.0
 
 
 @dataclass(frozen=True)
@@ -32,6 +34,19 @@ def clamp_dictation_rewarm_extra_seconds(value):
         DICTATION_REWARM_EXTRA_MIN_SECONDS,
         min(DICTATION_REWARM_EXTRA_MAX_SECONDS, extra),
     )
+
+
+def estimated_dictation_processing_seconds(*, model_key, base_seconds):
+    try:
+        estimate = max(0.0, float(base_seconds))
+    except (TypeError, ValueError):
+        estimate = 0.0
+    if model_key == "turbo":
+        return max(
+            DICTATION_TURBO_PROCESSING_ESTIMATE_MIN_SECONDS,
+            estimate * DICTATION_TURBO_PROCESSING_ESTIMATE_SCALE,
+        )
+    return estimate
 
 
 def wall_times_are_different_local_days(

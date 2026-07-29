@@ -3,22 +3,41 @@
 from asr import ASR_PRIORITY_HIGH, TranscribeRequest
 from asr_result_filter import ASR_AUDIO_PROFILE_DICTATION, has_sufficient_speech_activity
 from dictation_language import DICTATION_LANGUAGE_ENGLISH, dictation_asr_language
-from asr_models import DEFAULT_MODEL_KEY
 from live_decode import LIVE_DECODE_BEAM_3, decode_diagnostics_label, transcribe_decode_kwargs
 
 
-DICTATION_MODEL_KEY = DEFAULT_MODEL_KEY
+DICTATION_DEFAULT_MODEL_KEY = "turbo"
+DICTATION_MODEL_KEY = DICTATION_DEFAULT_MODEL_KEY
+DICTATION_MODEL_CHOICES = ("turbo", "large-v3")
+DICTATION_MODEL_LABELS = {
+    "turbo": "Turbo",
+    "large-v3": "Large V3",
+}
 DICTATION_DECODE_MODE = LIVE_DECODE_BEAM_3
+DICTATION_WORD_TIMESTAMPS = False
+
+
+def normalize_dictation_model_key(value):
+    key = str(value or "").strip()
+    if key in DICTATION_MODEL_CHOICES:
+        return key
+    return DICTATION_DEFAULT_MODEL_KEY
+
+
+def dictation_model_label(model_key):
+    return DICTATION_MODEL_LABELS[normalize_dictation_model_key(model_key)]
 
 
 def dictation_transcribe_options():
-    return {
+    options = {
         "temperature": 0.0,
         "condition_on_previous_text": True,
         "no_speech_threshold": 0.65,
-        "word_timestamps": True,
-        "hallucination_silence_threshold": 1.0,
+        "word_timestamps": DICTATION_WORD_TIMESTAMPS,
     }
+    if DICTATION_WORD_TIMESTAMPS:
+        options["hallucination_silence_threshold"] = 1.0
+    return options
 
 
 def should_transcribe_dictation_audio(audio, *, sample_rate):
@@ -65,13 +84,9 @@ def dictation_transcribe_kwargs(
 ):
     kwargs = {
         "language": _request_language(language_mode, language_override),
-        "temperature": 0.0,
-        "condition_on_previous_text": True,
         "initial_prompt": initial_prompt,
-        "no_speech_threshold": 0.65,
-        "word_timestamps": True,
-        "hallucination_silence_threshold": 1.0,
     }
+    kwargs.update(dictation_transcribe_options())
     kwargs.update(
         transcribe_decode_kwargs(
             DICTATION_DECODE_MODE,

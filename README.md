@@ -77,6 +77,12 @@ For a full local setup pass, use:
 scripts/setup_local_app.sh
 ```
 
+To add a Desktop shortcut to the locally built app bundle:
+
+```bash
+scripts/create_desktop_shortcut.sh
+```
+
 ## Test
 
 ```bash
