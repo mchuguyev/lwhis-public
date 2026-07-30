@@ -1,6 +1,8 @@
 """Single source of truth for available ASR models."""
 
 DEFAULT_MODEL_KEY = "large-v3"
+DEFAULT_LIVE_MODEL_KEY = "turbo"
+DEFAULT_FINAL_MODEL_KEY = DEFAULT_MODEL_KEY
 
 MODELS = {
     "turbo": "mlx-community/whisper-large-v3-turbo",

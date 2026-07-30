@@ -1,5 +1,6 @@
 # Copyright © 2023 Apple Inc.
 
+import gc
 import sys
 import warnings
 from typing import List, Optional, Tuple, Union
@@ -52,8 +53,32 @@ class ModelHolder:
     model_path = None
 
     @classmethod
+    def loaded_model_repo(cls):
+        return cls.model_path
+
+    @classmethod
+    def clear_model(cls):
+        cls.model = None
+        cls.model_path = None
+        gc.collect()
+        clear_cache = getattr(mx, "clear_cache", None)
+        if callable(clear_cache):
+            try:
+                clear_cache()
+            except Exception:
+                pass
+        reset_peak = getattr(mx, "reset_peak_memory", None)
+        if callable(reset_peak):
+            try:
+                reset_peak()
+            except Exception:
+                pass
+
+    @classmethod
     def get_model(cls, model_path: str, dtype: mx.Dtype):
         if cls.model is None or model_path != cls.model_path:
+            if cls.model is not None:
+                cls.clear_model()
             cls.model = load_model(model_path, dtype=dtype)
             cls.model_path = model_path
         return cls.model

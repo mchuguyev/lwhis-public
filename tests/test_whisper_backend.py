@@ -18,6 +18,13 @@ class WhisperBackendTests(unittest.TestCase):
     def test_transcribe_delegates_to_installed_backend(self):
         self.assertTrue(callable(whisper_backend.transcribe))
 
+    def test_loaded_model_repo_is_available(self):
+        value = whisper_backend.loaded_model_repo()
+        self.assertTrue(value is None or isinstance(value, str))
+
+    def test_clear_model_cache_is_available(self):
+        self.assertIsInstance(whisper_backend.clear_model_cache(), bool)
+
 
 if __name__ == "__main__":
     unittest.main()

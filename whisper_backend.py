@@ -62,3 +62,19 @@ def beam_search_available():
 
 def transcribe(*args, **kwargs):
     return _backend.transcribe(*args, **kwargs)
+
+
+def loaded_model_repo():
+    """Return the currently loaded backend model repo/path, when known."""
+    holder = getattr(getattr(_backend, "transcribe", None), "__globals__", {}).get("ModelHolder")
+    return getattr(holder, "model_path", None)
+
+
+def clear_model_cache():
+    """Release the currently loaded backend model, when the backend supports it."""
+    holder = getattr(getattr(_backend, "transcribe", None), "__globals__", {}).get("ModelHolder")
+    clear_model = getattr(holder, "clear_model", None)
+    if callable(clear_model):
+        clear_model()
+        return True
+    return False

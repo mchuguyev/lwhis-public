@@ -20,20 +20,20 @@ from keyboard_state import LEFT_OPTION_KEY_CODE, RIGHT_COMMAND_KEY_CODE
 
 
 class DictationRestartTests(unittest.TestCase):
-    def test_bundle_executable_relaunches_via_open_new_instance(self):
+    def test_bundle_executable_relaunches_directly(self):
         executable = "/Applications/LWhis Dictation.app/Contents/MacOS/LWhis Dictation"
 
         self.assertEqual(
             relaunch_command_for_process(executable=executable, argv=["app_dictation.py"]),
-            ["/usr/bin/open", "-n", "-W", "-g", "-j", "/Applications/LWhis Dictation.app"],
+            [executable],
         )
 
-    def test_bundle_helper_relaunches_via_open_new_instance(self):
+    def test_bundle_helper_relaunches_directly(self):
         executable = "/Applications/LWhis Dictation.app/Contents/Helpers/LWhis Dictation"
 
         self.assertEqual(
             relaunch_command_for_process(executable=executable, argv=["app_dictation.py"]),
-            ["/usr/bin/open", "-n", "-W", "-g", "-j", "/Applications/LWhis Dictation.app"],
+            [executable],
         )
 
     def test_source_run_relaunches_current_python_script(self):
@@ -70,23 +70,26 @@ class DictationRestartTests(unittest.TestCase):
 
     def test_delayed_relaunch_helper_waits_before_spawning_target(self):
         command = delayed_relaunch_helper_command(
-            ["/usr/bin/open", "-n", "-W", "-g", "-j", "/Applications/LWhis Dictation.app"],
+            ["/Applications/LWhis Dictation.app/Contents/MacOS/LWhis Dictation"],
             helper_executable="/repo/venv/bin/python",
             delay_seconds=1.25,
             wait_pid=1234,
-            wait_timeout_seconds=8.0,
+            wait_timeout_seconds=2.0,
+            log_path="/tmp/lwhis.log",
         )
 
         self.assertEqual(command[0], "/repo/venv/bin/python")
         self.assertEqual(command[1], "-c")
         self.assertEqual(
             json.loads(command[3]),
-            ["/usr/bin/open", "-n", "-W", "-g", "-j", "/Applications/LWhis Dictation.app"],
+            ["/Applications/LWhis Dictation.app/Contents/MacOS/LWhis Dictation"],
         )
         self.assertEqual(command[4], "1.25")
         self.assertEqual(command[5], "1234")
-        self.assertEqual(command[6], "8")
+        self.assertEqual(command[6], "2")
+        self.assertEqual(command[7], "/tmp/lwhis.log")
         self.assertIn("time.sleep", command[2])
+        self.assertIn("restart helper", command[2])
         self.assertIn("os.kill(wait_pid, 0)", command[2])
         self.assertIn("subprocess.Popen", command[2])
 
@@ -94,6 +97,7 @@ class DictationRestartTests(unittest.TestCase):
         self.assertGreaterEqual(RESTART_RELAUNCH_DELAY_SECONDS, 1.0)
         self.assertLess(RESTART_RELAUNCH_DELAY_SECONDS, RESTART_HUD_VISIBLE_SECONDS)
         self.assertGreater(RESTART_RELAUNCH_WAIT_TIMEOUT_SECONDS, 0.0)
+        self.assertLessEqual(RESTART_RELAUNCH_WAIT_TIMEOUT_SECONDS, 2.0)
 
     def test_restart_marker_payload_expires_after_visible_window(self):
         self.assertEqual(

@@ -31,7 +31,10 @@ __all__ = (
     "SPEECH_ACTIVITY_BAND_HIGH_HZ",
     "SPEECH_ACTIVITY_BAND_LOW_HZ",
     "SPEECH_ACTIVITY_FRAME_SECONDS",
+    "SPEECH_ACTIVITY_TRIM_PADDING_SECONDS",
+    "ASRAudioTrimResult",
     "ASRAudioQualityProfile",
+    "asr_audio_trim_metadata",
     "audio_quality_profile",
     "audio_rms",
     "has_sufficient_speech_activity",
@@ -43,6 +46,7 @@ __all__ = (
     "speech_activity_ratio",
     "speech_activity_seconds",
     "speech_activity_supports_transcript_text",
+    "trim_to_speech_activity",
     "transcript_word_count",
 )
 
@@ -58,6 +62,7 @@ SPEECH_ACTIVITY_BAND_LOW_HZ = 120.0
 SPEECH_ACTIVITY_BAND_HIGH_HZ = 3800.0
 SPEECH_ACTIVITY_BAND_FILTER_ORDER = 4
 SPEECH_ACTIVITY_FRAME_SECONDS = 0.25
+SPEECH_ACTIVITY_TRIM_PADDING_SECONDS = 0.35
 MIN_SPEECH_ACTIVITY_SECONDS = 0.5
 MIN_SHORT_CHUNK_SPEECH_ACTIVITY_SECONDS = 0.25
 MIN_SPEECH_ACTIVITY_RATIO = 0.18
@@ -71,6 +76,21 @@ class ASRAudioQualityProfile:
     min_short_chunk_speech_activity_seconds: float
     min_speech_activity_ratio: float = MIN_SPEECH_ACTIVITY_RATIO
     use_speech_band: bool = True
+
+
+@dataclass(frozen=True)
+class ASRAudioTrimResult:
+    audio: np.ndarray
+    start_sample: int
+    end_sample: int
+    original_samples: int
+    active_start_sample: int | None
+    active_end_sample: int | None
+    padding_seconds: float
+
+    @property
+    def trimmed(self):
+        return self.start_sample > 0 or self.end_sample < self.original_samples
 
 
 _PROFILE_CONFIGS = {
@@ -161,7 +181,17 @@ def _speech_activity_audio(audio, *, sample_rate, profile):
     return signal.sosfilt(sos, arr).astype(np.float32, copy=False)
 
 
-def speech_activity_seconds(
+def _sample_rate_float(sample_rate):
+    try:
+        value = float(sample_rate)
+    except (TypeError, ValueError):
+        return 0.0
+    if value <= 0.0:
+        return 0.0
+    return value
+
+
+def _speech_activity_frame_ranges(
     audio,
     *,
     sample_rate=16000,
@@ -169,23 +199,132 @@ def speech_activity_seconds(
     profile=DEFAULT_ASR_AUDIO_PROFILE,
 ):
     arr = np.asarray(audio, dtype=np.float32).reshape(-1)
-    if arr.size == 0:
-        return 0.0, 0.0
+    rate = _sample_rate_float(sample_rate)
+    if arr.size == 0 or rate <= 0.0:
+        return arr, rate, []
     activity_audio = _speech_activity_audio(
         arr,
         sample_rate=sample_rate,
         profile=profile,
     )
-    frame_size = max(1, int(sample_rate * frame_seconds))
-    total_seconds = arr.size / float(sample_rate)
-    active_seconds = 0.0
+    frame_size = max(1, int(rate * frame_seconds))
+    frames = []
     for start in range(0, activity_audio.size, frame_size):
-        frame = activity_audio[start:start + frame_size]
+        end = min(activity_audio.size, start + frame_size)
+        frame = activity_audio[start:end]
         if frame.size == 0:
             continue
-        if audio_rms(frame) >= SPARSE_AUDIO_ACTIVITY_RMS_THRESHOLD:
-            active_seconds += frame.size / float(sample_rate)
+        frames.append(
+            (
+                start,
+                end,
+                audio_rms(frame) >= SPARSE_AUDIO_ACTIVITY_RMS_THRESHOLD,
+            )
+        )
+    return arr, rate, frames
+
+
+def speech_activity_seconds(
+    audio,
+    *,
+    sample_rate=16000,
+    frame_seconds=SPEECH_ACTIVITY_FRAME_SECONDS,
+    profile=DEFAULT_ASR_AUDIO_PROFILE,
+):
+    arr, rate, frames = _speech_activity_frame_ranges(
+        audio,
+        sample_rate=sample_rate,
+        frame_seconds=frame_seconds,
+        profile=profile,
+    )
+    if arr.size == 0 or rate <= 0.0:
+        return 0.0, 0.0
+    total_seconds = arr.size / rate
+    active_seconds = 0.0
+    for start, end, active in frames:
+        if active:
+            active_seconds += (end - start) / rate
     return active_seconds, total_seconds
+
+
+def trim_to_speech_activity(
+    audio,
+    *,
+    sample_rate=16000,
+    frame_seconds=SPEECH_ACTIVITY_FRAME_SECONDS,
+    padding_seconds=SPEECH_ACTIVITY_TRIM_PADDING_SECONDS,
+    profile=DEFAULT_ASR_AUDIO_PROFILE,
+):
+    arr, rate, frames = _speech_activity_frame_ranges(
+        audio,
+        sample_rate=sample_rate,
+        frame_seconds=frame_seconds,
+        profile=profile,
+    )
+    if arr.size == 0 or rate <= 0.0:
+        return ASRAudioTrimResult(
+            audio=arr.astype(np.float32, copy=True),
+            start_sample=0,
+            end_sample=arr.size,
+            original_samples=arr.size,
+            active_start_sample=None,
+            active_end_sample=None,
+            padding_seconds=float(padding_seconds),
+        )
+    active_frames = [(start, end) for start, end, active in frames if active]
+    if not active_frames:
+        return ASRAudioTrimResult(
+            audio=arr.astype(np.float32, copy=True),
+            start_sample=0,
+            end_sample=arr.size,
+            original_samples=arr.size,
+            active_start_sample=None,
+            active_end_sample=None,
+            padding_seconds=float(padding_seconds),
+        )
+    active_start = active_frames[0][0]
+    active_end = active_frames[-1][1]
+    padding_samples = max(0, int(rate * float(padding_seconds)))
+    start_sample = max(0, active_start - padding_samples)
+    end_sample = min(arr.size, active_end + padding_samples)
+    return ASRAudioTrimResult(
+        audio=arr[start_sample:end_sample].astype(np.float32, copy=True),
+        start_sample=start_sample,
+        end_sample=end_sample,
+        original_samples=arr.size,
+        active_start_sample=active_start,
+        active_end_sample=active_end,
+        padding_seconds=float(padding_seconds),
+    )
+
+
+def asr_audio_trim_metadata(result, *, sample_rate=16000):
+    rate = _sample_rate_float(sample_rate)
+    original_samples = int(getattr(result, "original_samples", 0) or 0)
+    start_sample = int(getattr(result, "start_sample", 0) or 0)
+    end_sample = int(getattr(result, "end_sample", start_sample) or start_sample)
+    active_start_sample = getattr(result, "active_start_sample", None)
+    active_end_sample = getattr(result, "active_end_sample", None)
+
+    def seconds(value):
+        if value is None or rate <= 0.0:
+            return None
+        return float(value) / rate
+
+    return {
+        "trimmed": bool(getattr(result, "trimmed", False)),
+        "start_sample": start_sample,
+        "end_sample": end_sample,
+        "original_samples": original_samples,
+        "trimmed_samples": max(0, end_sample - start_sample),
+        "start_seconds": seconds(start_sample),
+        "end_seconds": seconds(end_sample),
+        "original_duration_seconds": seconds(original_samples),
+        "trimmed_duration_seconds": seconds(max(0, end_sample - start_sample)),
+        "active_start_seconds": seconds(active_start_sample),
+        "active_end_seconds": seconds(active_end_sample),
+        "padding_seconds": float(getattr(result, "padding_seconds", 0.0) or 0.0),
+    }
 
 
 def speech_activity_ratio(

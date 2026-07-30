@@ -103,6 +103,19 @@ def transcribe_in_process(request: TranscribeRequest, *, backend=None):
     return backend.transcribe(request.audio, **kwargs)
 
 
+def loaded_model_repo(*, backend=None, client=None, use_server=None):
+    """Return the currently loaded ASR model repo, when it can be observed."""
+    if _server_mode_enabled(use_server, backend=backend):
+        active_client = client or _default_client()
+        state = active_client.model_state()
+        return state.get("loaded_model_repo")
+    active_backend = backend or _default_backend()
+    loaded = getattr(active_backend, "loaded_model_repo", None)
+    if callable(loaded):
+        return loaded()
+    return None
+
+
 def transcribe(
     request: TranscribeRequest,
     *,

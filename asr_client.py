@@ -45,3 +45,24 @@ class ASRClient:
             return result_from_payload(json.loads(body))
         except (TypeError, ValueError, json.JSONDecodeError) as exc:
             raise ASRClientError(f"Invalid ASR server response: {exc}") from exc
+
+    def model_state(self):
+        try:
+            with request.urlopen(f"{self.endpoint}/v1/model-state", timeout=min(self.timeout, 1.0)) as response:
+                status = int(getattr(response, "status", 200))
+                body = response.read().decode("utf-8")
+        except error.HTTPError as exc:
+            exc.close()
+            raise ASRClientError(f"ASR server HTTP {exc.code}") from exc
+        except OSError as exc:
+            raise ASRClientError(f"ASR server unavailable: {exc}") from exc
+
+        if status < 200 or status >= 300:
+            raise ASRClientError(f"ASR server HTTP {status}")
+        try:
+            payload = json.loads(body)
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise ASRClientError(f"Invalid ASR server response: {exc}") from exc
+        if not isinstance(payload, dict):
+            raise ASRClientError("Invalid ASR server response: expected object")
+        return payload

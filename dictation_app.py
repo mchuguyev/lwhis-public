@@ -20,8 +20,9 @@ from app_mode import APP_MODE_DICTATION, app_mode_config, status_title_for_app_m
 from app_paths import dictation_logs_dir, dictation_runtime_dir, dictation_settings_dir
 from app_settings import load_app_settings, save_app_settings
 from appkit_ui import on_main_thread
+from asr_audio_filter import asr_audio_trim_metadata
 from asr_models import MODELS
-from asr_prompt import build_initial_prompt, normalize_glossary
+from asr_prompt import apply_glossary_corrections, build_initial_prompt, normalize_glossary
 from asr_result_filter import should_keep_result
 from audio_capture import downmix_to_mono, is_blackhole_device_name, preferred_input_channels
 from audio_duck import (
@@ -79,6 +80,7 @@ from dictation_quality import (
     dictation_transcribe_request,
     normalize_dictation_model_key,
     should_transcribe_dictation_audio,
+    trim_dictation_audio,
 )
 from dictation_restart import (
     delayed_relaunch_helper_command,
@@ -552,6 +554,7 @@ class LWhisDictation(rumps.App):
             command,
             helper_executable=self._restart_helper_executable(),
             wait_pid=os.getpid(),
+            log_path=LOG_FILE,
         )
         self._log(
             "[dictation] restart helper scheduled "
@@ -950,6 +953,16 @@ class LWhisDictation(rumps.App):
     def _current_initial_prompt(self):
         return build_initial_prompt(self._prompt_glossary_terms)
 
+    def _apply_glossary_corrections(self, text):
+        correction = apply_glossary_corrections(text, self._prompt_glossary_terms)
+        if correction.corrections:
+            replacements = ",".join(item.replacement for item in correction.corrections)
+            self._log(
+                "[dictation] glossary corrected "
+                f"count={len(correction.corrections)} replacements={replacements}"
+            )
+        return correction
+
     def _transcribe(self, *, language_mode=DICTATION_LANGUAGE_ENGLISH):
         if not self._frames:
             self._dictation_feedback.hide_processing()
@@ -970,7 +983,14 @@ class LWhisDictation(rumps.App):
         insert_elapsed = 0.0
         try:
             self._log(f"[dictation] transcribe preparing frames={len(self._frames)}")
-            audio = downmix_to_mono(np.concatenate(self._frames, axis=0))
+            captured_audio = downmix_to_mono(np.concatenate(self._frames, axis=0))
+            captured_audio_metrics = dictation_audio_quality_metrics(
+                captured_audio,
+                sample_rate=SAMPLE_RATE,
+            )
+            audio_trim = trim_dictation_audio(captured_audio, sample_rate=SAMPLE_RATE)
+            audio_trim_metrics = asr_audio_trim_metadata(audio_trim, sample_rate=SAMPLE_RATE)
+            audio = audio_trim.audio
             audio_metrics = dictation_audio_quality_metrics(audio, sample_rate=SAMPLE_RATE)
             if not should_transcribe_dictation_audio(audio, sample_rate=SAMPLE_RATE):
                 self._dictation_feedback.hide_processing()
@@ -978,6 +998,8 @@ class LWhisDictation(rumps.App):
                 self._log(
                     "[dictation] transcribe skipped: insufficient speech activity "
                     f"duration={audio_metrics['audio_duration_seconds']:.2f}s "
+                    f"captured_duration={captured_audio_metrics['audio_duration_seconds']:.2f}s "
+                    f"trimmed={audio_trim_metrics['trimmed']} "
                     f"rms={audio_metrics['audio_rms']:.5f} "
                     f"peak={audio_metrics['audio_peak']:.5f} "
                     f"active={audio_metrics['speech_activity_seconds']:.2f}s "
@@ -1009,6 +1031,8 @@ class LWhisDictation(rumps.App):
             allowed_languages = dictation_allowed_result_languages(language_mode)
             self._log(
                 f"[dictation] transcribe starting samples={len(audio)} "
+                f"captured_samples={len(captured_audio)} "
+                f"trimmed={audio_trim_metrics['trimmed']} "
                 f"model={model_key} decode={decode_label} "
                 f"language_mode={language_mode} language={asr_language or 'auto'} "
                 f"hud_expected={expected_processing_seconds:.2f}s "
@@ -1023,6 +1047,8 @@ class LWhisDictation(rumps.App):
             transcribe_kwargs = {}
             result = None
             text = ""
+            raw_text = ""
+            glossary_corrections = ()
             kept = False
             error = None
             fallback_metadata = {
@@ -1051,7 +1077,10 @@ class LWhisDictation(rumps.App):
                 )
                 primary_asr_elapsed = time.monotonic() - primary_asr_started_at
                 self._mark_asr_activity_completed()
-                text = result.get("text", "").strip()
+                raw_text = result.get("text", "").strip()
+                correction = self._apply_glossary_corrections(raw_text)
+                text = correction.text.strip()
+                glossary_corrections = correction.corrections
                 fallback_metadata["first_language"] = (result or {}).get("language")
                 if should_keep_result(
                     result,
@@ -1098,7 +1127,10 @@ class LWhisDictation(rumps.App):
                         )
                         fallback_asr_elapsed = time.monotonic() - fallback_asr_started_at
                         self._mark_asr_activity_completed()
-                        fallback_text = fallback_result.get("text", "").strip()
+                        raw_text = fallback_result.get("text", "").strip()
+                        fallback_correction = self._apply_glossary_corrections(raw_text)
+                        fallback_text = fallback_correction.text.strip()
+                        glossary_corrections = fallback_correction.corrections
                         fallback_metadata["fallback_result_language"] = (
                             fallback_result or {}
                         ).get("language")
@@ -1131,10 +1163,14 @@ class LWhisDictation(rumps.App):
             finally:
                 fallback_metadata["final_language"] = (result or {}).get("language")
                 self._save_dictation_debug_capture(
-                    audio=audio,
+                    audio=captured_audio,
+                    asr_audio_metrics=audio_metrics,
+                    audio_trim=audio_trim_metrics,
                     transcribe_kwargs=transcribe_kwargs,
                     result=result,
+                    raw_text=raw_text,
                     text=text,
+                    glossary_corrections=glossary_corrections,
                     kept=kept,
                     error=error,
                     decode_label=decode_label,
@@ -1198,9 +1234,13 @@ class LWhisDictation(rumps.App):
         self,
         *,
         audio,
+        asr_audio_metrics,
+        audio_trim,
         transcribe_kwargs,
         result,
+        raw_text,
         text,
+        glossary_corrections,
         kept,
         error,
         decode_label,
@@ -1223,13 +1263,17 @@ class LWhisDictation(rumps.App):
                 "audio_metrics": json_safe(
                     dictation_audio_quality_metrics(audio, sample_rate=SAMPLE_RATE)
                 ),
+                "asr_audio_metrics": json_safe(asr_audio_metrics),
+                "audio_trim": json_safe(audio_trim),
                 "duration_seconds": len(audio) / float(SAMPLE_RATE),
                 "samples": len(audio),
                 "prompt_glossary_terms": list(self._prompt_glossary_terms),
                 "result_language": (result or {}).get("language"),
                 "language_fallback": json_safe(fallback_metadata),
                 "segments_count": len((result or {}).get("segments") or []),
+                "raw_text": raw_text,
                 "text": text,
+                "glossary_corrections": json_safe(glossary_corrections),
                 "text_length": len(text or ""),
                 "kept_result": bool(kept),
                 "error": error,

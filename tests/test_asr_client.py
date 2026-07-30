@@ -74,10 +74,31 @@ class ASRClientTests(unittest.TestCase):
         self.assertIn("HTTP 500", str(raised.exception))
         self.assertTrue(body.closed_by_client)
 
+    def test_client_reads_model_state(self):
+        def handle(payload):
+            self.assertEqual(payload["path"], "/v1/model-state")
+            return {"loaded_model_repo": "repo-large"}
+
+        with _fake_server(handle) as endpoint:
+            from asr_client import ASRClient
+
+            state = ASRClient(endpoint).model_state()
+
+        self.assertEqual(state["loaded_model_repo"], "repo-large")
+
 
 class _Handler(BaseHTTPRequestHandler):
     callback = None
     status = 200
+
+    def do_GET(self):
+        response = self.callback({"path": self.path})
+        body = json.dumps(response).encode("utf-8")
+        self.send_response(self.status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length") or 0)

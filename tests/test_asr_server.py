@@ -13,9 +13,13 @@ from asr_client import ASRClient
 class FakeBackend:
     def __init__(self):
         self.calls = []
+        self.loaded_repo = "repo-loaded"
 
     def beam_search_available(self):
         return True
+
+    def loaded_model_repo(self):
+        return self.loaded_repo
 
     def transcribe(self, *args, **kwargs):
         self.calls.append((args, kwargs))
@@ -34,6 +38,15 @@ class ASRServerTests(unittest.TestCase):
                 payload = json.loads(response.read().decode("utf-8"))
 
         self.assertEqual(payload["status"], "ok")
+
+    def test_model_state_endpoint_reports_loaded_backend_model(self):
+        from asr_server import create_asr_http_server
+
+        with _running_server(create_asr_http_server(backend=FakeBackend())) as endpoint:
+            with request.urlopen(f"{endpoint}/v1/model-state", timeout=1) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+
+        self.assertEqual(payload["loaded_model_repo"], "repo-loaded")
 
     def test_transcribe_endpoint_uses_injected_backend(self):
         from asr_server import create_asr_http_server
@@ -71,6 +84,51 @@ class ASRServerTests(unittest.TestCase):
 
         self.assertEqual(result["text"], "hello")
         clear_cache.assert_called_once()
+
+    def test_default_model_cache_idle_unload_is_thirty_minutes(self):
+        import asr_server
+
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(asr_server._model_cache_idle_unload_seconds(), 30 * 60.0)
+
+    def test_idle_model_cache_clear_waits_until_idle_threshold(self):
+        import asr_server
+
+        with asr_server._MODEL_CACHE_LOCK:
+            asr_server._MODEL_CACHE_LAST_USED_AT = 10.0
+            asr_server._MODEL_CACHE_IDLE_TIMER = object()
+        with patch.dict("os.environ", {"LWHIS_ASR_MODEL_IDLE_UNLOAD_SECONDS": "5"}), \
+                patch("asr_server._clear_backend_model_cache", return_value=True) as clear:
+            self.assertFalse(asr_server._clear_idle_model_cache_if_stale(now=14.9))
+            self.assertTrue(asr_server._clear_idle_model_cache_if_stale(now=15.1))
+
+        clear.assert_called_once()
+        with asr_server._MODEL_CACHE_LOCK:
+            self.assertIsNone(asr_server._MODEL_CACHE_IDLE_TIMER)
+
+    def test_transcribe_cleanup_schedules_idle_unload_for_real_backend(self):
+        import asr_server
+
+        request_obj = TranscribeRequest(audio=np.array([0.1], dtype=np.float32), model_repo="repo")
+        with patch("asr_server.asr.transcribe_in_process", return_value={"text": "ok"}), \
+                patch("asr_server._clear_mlx_cache") as clear_cache, \
+                patch("asr_server._schedule_model_cache_idle_unload") as schedule:
+            result = asr_server._transcribe_with_cache_cleanup(request_obj, backend=None)
+
+        self.assertEqual(result["text"], "ok")
+        clear_cache.assert_called_once()
+        schedule.assert_called_once()
+
+    def test_transcribe_cleanup_skips_idle_unload_for_injected_backend(self):
+        import asr_server
+
+        request_obj = TranscribeRequest(audio=np.array([0.1], dtype=np.float32), model_repo="repo")
+        with patch("asr_server.asr.transcribe_in_process", return_value={"text": "ok"}), \
+                patch("asr_server._clear_mlx_cache"), \
+                patch("asr_server._schedule_model_cache_idle_unload") as schedule:
+            asr_server._transcribe_with_cache_cleanup(request_obj, backend=FakeBackend())
+
+        schedule.assert_not_called()
 
 
 class _running_server:

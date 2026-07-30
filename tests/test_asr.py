@@ -18,6 +18,9 @@ class FakeBackend:
             "segments": [{"start": 0.0, "end": 1.0, "text": "hello"}],
         }
 
+    def loaded_model_repo(self):
+        return "repo-loaded"
+
 
 class ASRContractTests(unittest.TestCase):
     def test_transcribe_maps_request_to_backend_kwargs(self):
@@ -125,6 +128,20 @@ class ASRContractTests(unittest.TestCase):
             backend_info(backend=BackendWithInfo(beam_available=False)),
             {"name": "fake", "beam_search_available": False},
         )
+
+    def test_loaded_model_repo_uses_injected_backend_when_not_in_server_mode(self):
+        from asr import loaded_model_repo
+
+        self.assertEqual(loaded_model_repo(backend=FakeBackend(), use_server=False), "repo-loaded")
+
+    def test_loaded_model_repo_reads_server_client_state(self):
+        from asr import loaded_model_repo
+
+        class Client:
+            def model_state(self):
+                return {"loaded_model_repo": "repo-server"}
+
+        self.assertEqual(loaded_model_repo(client=Client()), "repo-server")
 
     def test_transcribe_uses_server_client_when_no_backend_is_injected(self):
         from asr import TranscribeRequest, last_transcribe_route, transcribe

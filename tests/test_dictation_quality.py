@@ -12,6 +12,7 @@ from dictation_quality import (
     dictation_transcribe_kwargs,
     normalize_dictation_model_key,
     should_transcribe_dictation_audio,
+    trim_dictation_audio,
 )
 from dictation_language import DICTATION_LANGUAGE_ENGLISH_RUSSIAN
 
@@ -140,6 +141,23 @@ class DictationQualityTests(unittest.TestCase):
         audio[-16000:] = np.sin(2.0 * np.pi * 440.0 * t).astype(np.float32) * 0.04
 
         self.assertTrue(should_transcribe_dictation_audio(audio, sample_rate=16000))
+
+    def test_dictation_trim_allows_long_hold_with_single_utterance(self):
+        sample_rate = 16000
+        audio = np.zeros(sample_rate * 12, dtype=np.float32)
+        start = sample_rate * 6
+        stop = sample_rate * 7
+        t = np.arange(stop - start, dtype=np.float32) / float(sample_rate)
+        audio[start:stop] = np.sin(2.0 * np.pi * 440.0 * t).astype(np.float32) * 0.04
+
+        self.assertFalse(should_transcribe_dictation_audio(audio, sample_rate=sample_rate))
+
+        trimmed = trim_dictation_audio(audio, sample_rate=sample_rate)
+
+        self.assertTrue(trimmed.trimmed)
+        self.assertTrue(
+            should_transcribe_dictation_audio(trimmed.audio, sample_rate=sample_rate)
+        )
 
     def test_dictation_audio_gate_rejects_low_frequency_non_speech_noise(self):
         t = np.arange(16000 * 4, dtype=np.float32) / 16000.0

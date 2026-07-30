@@ -5,9 +5,11 @@ import numpy as np
 from asr_audio_filter import (
     ASR_AUDIO_PROFILE_DICTATION,
     ASR_AUDIO_PROFILE_LIVE,
+    asr_audio_trim_metadata,
     has_sufficient_speech_activity,
     should_keep_result,
     speech_activity_seconds,
+    trim_to_speech_activity,
 )
 
 
@@ -81,6 +83,44 @@ class ASRAudioFilterTests(unittest.TestCase):
 
         self.assertEqual(total, 4.0)
         self.assertEqual(active, 0.0)
+
+    def test_trim_to_speech_activity_removes_outer_silence(self):
+        sample_rate = 16000
+        audio = np.zeros(sample_rate * 5, dtype=np.float32)
+        start = sample_rate * 2
+        stop = sample_rate * 3
+        t = np.arange(stop - start, dtype=np.float32) / float(sample_rate)
+        audio[start:stop] = np.sin(2.0 * np.pi * 440.0 * t).astype(np.float32) * 0.04
+
+        result = trim_to_speech_activity(
+            audio,
+            sample_rate=sample_rate,
+            profile=ASR_AUDIO_PROFILE_DICTATION,
+        )
+        metadata = asr_audio_trim_metadata(result, sample_rate=sample_rate)
+
+        self.assertTrue(result.trimmed)
+        self.assertLess(len(result.audio), len(audio))
+        self.assertGreaterEqual(metadata["start_seconds"], 1.25)
+        self.assertLessEqual(metadata["start_seconds"], 2.0)
+        self.assertGreaterEqual(metadata["end_seconds"], 3.0)
+        self.assertLessEqual(metadata["end_seconds"], 3.9)
+
+    def test_trim_to_speech_activity_keeps_audio_without_activity(self):
+        sample_rate = 16000
+        t = np.arange(sample_rate * 4, dtype=np.float32) / float(sample_rate)
+        audio = np.sin(2.0 * np.pi * 80.0 * t).astype(np.float32) * 0.05
+
+        result = trim_to_speech_activity(
+            audio,
+            sample_rate=sample_rate,
+            profile=ASR_AUDIO_PROFILE_DICTATION,
+        )
+        metadata = asr_audio_trim_metadata(result, sample_rate=sample_rate)
+
+        self.assertFalse(result.trimmed)
+        self.assertEqual(len(result.audio), len(audio))
+        self.assertIsNone(metadata["active_start_seconds"])
 
     def test_should_keep_result_reuses_profiled_sparse_audio_check(self):
         audio = np.zeros(16000 * 8, dtype=np.float32)
