@@ -9,6 +9,7 @@ from asr_audio_filter import (
     has_sufficient_speech_activity,
     should_keep_result,
     speech_activity_seconds,
+    trim_repeated_transcript_tail,
     trim_to_speech_activity,
 )
 
@@ -154,6 +155,21 @@ class ASRAudioFilterTests(unittest.TestCase):
                 profile=ASR_AUDIO_PROFILE_LIVE,
             )
         )
+
+    def test_trim_repeated_transcript_tail_removes_sentence_loop(self):
+        result = trim_repeated_transcript_tail(
+            "Keep this sentence. To be continued... To be continued... To be continued..."
+        )
+
+        self.assertTrue(result.trimmed)
+        self.assertEqual(result.text, "Keep this sentence.")
+        self.assertEqual(result.repeat_count, 3)
+
+    def test_trim_repeated_transcript_tail_keeps_short_repetition(self):
+        result = trim_repeated_transcript_tail("No. No. No.")
+
+        self.assertFalse(result.trimmed)
+        self.assertEqual(result.text, "No. No. No.")
 
     def test_should_reject_nine_word_transcript_without_enough_speech_activity(self):
         audio = speech_band_audio(0.25, total_seconds=8.0)

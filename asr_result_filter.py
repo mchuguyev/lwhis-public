@@ -13,6 +13,9 @@ from asr_audio_filter import (
     MIN_SPEECH_ACTIVITY_RATIO,
     MIN_SPEECH_ACTIVITY_SECONDS,
     NO_SPEECH_REJECT_THRESHOLD,
+    REPEATED_TRANSCRIPT_TAIL_MAX_UNIT_WORDS,
+    REPEATED_TRANSCRIPT_TAIL_MIN_REPEATS,
+    REPEATED_TRANSCRIPT_TAIL_MIN_UNIT_CHARS,
     SILENCE_PEAK_THRESHOLD,
     SILENCE_RMS_THRESHOLD,
     SPARSE_AUDIO_ACTIVITY_RATIO_THRESHOLD,
@@ -22,6 +25,7 @@ from asr_audio_filter import (
     SPEECH_ACTIVITY_BAND_LOW_HZ,
     SPEECH_ACTIVITY_FRAME_SECONDS,
     ASRAudioQualityProfile,
+    RepeatedTranscriptTailTrimResult,
     audio_quality_profile,
     audio_rms,
     has_sufficient_speech_activity,
@@ -32,6 +36,8 @@ from asr_audio_filter import (
     should_keep_text,
     speech_activity_ratio,
     speech_activity_seconds,
+    repeated_transcript_tail_trim_metadata,
+    trim_repeated_transcript_tail,
 )
 
 

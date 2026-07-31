@@ -23,7 +23,11 @@ from appkit_ui import on_main_thread
 from asr_audio_filter import asr_audio_trim_metadata
 from asr_models import MODELS
 from asr_prompt import apply_glossary_corrections, build_initial_prompt, normalize_glossary
-from asr_result_filter import should_keep_result
+from asr_result_filter import (
+    repeated_transcript_tail_trim_metadata,
+    should_keep_result,
+    trim_repeated_transcript_tail,
+)
 from audio_capture import downmix_to_mono, is_blackhole_device_name, preferred_input_channels
 from audio_duck import (
     AUDIO_MODE_LABELS,
@@ -34,6 +38,7 @@ from audio_duck import (
 from audio_feedback import (
     AUDIO_CUE_DICTATION_END,
     AUDIO_CUE_DICTATION_START,
+    preload_audio_cues,
     play_audio_cue,
 )
 from dictation_capture import (
@@ -199,6 +204,10 @@ class LWhisDictation(rumps.App):
             "[dictation] app started "
             f"pid={os.getpid()} executable={sys.executable}"
         )
+        if preload_audio_cues():
+            self._log("[audio] cue preload completed")
+        else:
+            self._log("[audio] cue preload skipped")
         self._save_settings()
         self._restore_pending_audio_duck()
         self._setup_state_timer()
@@ -953,15 +962,28 @@ class LWhisDictation(rumps.App):
     def _current_initial_prompt(self):
         return build_initial_prompt(self._prompt_glossary_terms)
 
-    def _apply_glossary_corrections(self, text):
-        correction = apply_glossary_corrections(text, self._prompt_glossary_terms)
+    def _clean_transcribed_text(self, text):
+        tail_trim = trim_repeated_transcript_tail(text)
+        if tail_trim.trimmed:
+            self._log(
+                "[dictation] repeated transcript tail trimmed "
+                f"repeat_count={tail_trim.repeat_count} start={tail_trim.start}"
+            )
+        correction = apply_glossary_corrections(
+            tail_trim.text,
+            self._prompt_glossary_terms,
+        )
         if correction.corrections:
             replacements = ",".join(item.replacement for item in correction.corrections)
             self._log(
                 "[dictation] glossary corrected "
                 f"count={len(correction.corrections)} replacements={replacements}"
             )
-        return correction
+        return (
+            correction.text.strip(),
+            correction.corrections,
+            repeated_transcript_tail_trim_metadata(tail_trim),
+        )
 
     def _transcribe(self, *, language_mode=DICTATION_LANGUAGE_ENGLISH):
         if not self._frames:
@@ -1049,6 +1071,7 @@ class LWhisDictation(rumps.App):
             text = ""
             raw_text = ""
             glossary_corrections = ()
+            transcript_cleanup = {}
             kept = False
             error = None
             fallback_metadata = {
@@ -1078,9 +1101,9 @@ class LWhisDictation(rumps.App):
                 primary_asr_elapsed = time.monotonic() - primary_asr_started_at
                 self._mark_asr_activity_completed()
                 raw_text = result.get("text", "").strip()
-                correction = self._apply_glossary_corrections(raw_text)
-                text = correction.text.strip()
-                glossary_corrections = correction.corrections
+                text, glossary_corrections, transcript_cleanup = self._clean_transcribed_text(
+                    raw_text
+                )
                 fallback_metadata["first_language"] = (result or {}).get("language")
                 if should_keep_result(
                     result,
@@ -1128,9 +1151,11 @@ class LWhisDictation(rumps.App):
                         fallback_asr_elapsed = time.monotonic() - fallback_asr_started_at
                         self._mark_asr_activity_completed()
                         raw_text = fallback_result.get("text", "").strip()
-                        fallback_correction = self._apply_glossary_corrections(raw_text)
-                        fallback_text = fallback_correction.text.strip()
-                        glossary_corrections = fallback_correction.corrections
+                        (
+                            fallback_text,
+                            glossary_corrections,
+                            transcript_cleanup,
+                        ) = self._clean_transcribed_text(raw_text)
                         fallback_metadata["fallback_result_language"] = (
                             fallback_result or {}
                         ).get("language")
@@ -1170,6 +1195,7 @@ class LWhisDictation(rumps.App):
                     result=result,
                     raw_text=raw_text,
                     text=text,
+                    transcript_cleanup=transcript_cleanup,
                     glossary_corrections=glossary_corrections,
                     kept=kept,
                     error=error,
@@ -1240,6 +1266,7 @@ class LWhisDictation(rumps.App):
         result,
         raw_text,
         text,
+        transcript_cleanup,
         glossary_corrections,
         kept,
         error,
@@ -1273,6 +1300,7 @@ class LWhisDictation(rumps.App):
                 "segments_count": len((result or {}).get("segments") or []),
                 "raw_text": raw_text,
                 "text": text,
+                "transcript_cleanup": json_safe(transcript_cleanup),
                 "glossary_corrections": json_safe(glossary_corrections),
                 "text_length": len(text or ""),
                 "kept_result": bool(kept),

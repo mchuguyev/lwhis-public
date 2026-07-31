@@ -4,6 +4,7 @@ from pasteboard import (
     CLIPBOARD_SETTLE_SECONDS,
     PASTE_COMPLETION_WAIT_SECONDS,
     copy_text_to_clipboard,
+    paste_completion_wait_seconds,
     paste_text,
     pasteboard_snapshot,
     restore_pasteboard_snapshot,
@@ -117,7 +118,7 @@ class PasteboardTests(unittest.TestCase):
         self.assertTrue(ok)
         self.assertIn((("pbcopy",), b"new transcript"), events)
         self.assertIn(("sleep", CLIPBOARD_SETTLE_SECONDS), events)
-        self.assertIn(("sleep", PASTE_COMPLETION_WAIT_SECONDS), events)
+        self.assertIn(("sleep", paste_completion_wait_seconds("new transcript")), events)
         self.assertIn(("restore", snapshot), events)
 
     def test_successful_paste_can_defer_clipboard_restore_without_blocking(self):
@@ -150,13 +151,19 @@ class PasteboardTests(unittest.TestCase):
         self.assertIn((("pbcopy",), b"new transcript"), events)
         self.assertIn(("sleep", CLIPBOARD_SETTLE_SECONDS), events)
         self.assertNotIn(("sleep", PASTE_COMPLETION_WAIT_SECONDS), events)
-        self.assertIn(("schedule", PASTE_COMPLETION_WAIT_SECONDS), events)
+        self.assertIn(("schedule", paste_completion_wait_seconds("new transcript")), events)
         self.assertNotIn(("restore", snapshot), events)
 
         scheduled[0]()
 
         self.assertIn(("restore", snapshot), events)
         self.assertIn("[insert] paste shortcut posted; clipboard restored", events)
+
+    def test_completion_wait_scales_for_long_text(self):
+        self.assertEqual(
+            paste_completion_wait_seconds("x" * 1200),
+            2.4,
+        )
 
     def test_failed_paste_shortcut_restores_original_clipboard_snapshot(self):
         events = []

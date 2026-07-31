@@ -1,5 +1,6 @@
 """Shared ASR audio and result filtering helpers."""
 
+import re
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -23,6 +24,9 @@ __all__ = (
     "MIN_SPEECH_ACTIVITY_RATIO",
     "MIN_SPEECH_ACTIVITY_SECONDS",
     "NO_SPEECH_REJECT_THRESHOLD",
+    "REPEATED_TRANSCRIPT_TAIL_MAX_UNIT_WORDS",
+    "REPEATED_TRANSCRIPT_TAIL_MIN_REPEATS",
+    "REPEATED_TRANSCRIPT_TAIL_MIN_UNIT_CHARS",
     "SILENCE_PEAK_THRESHOLD",
     "SILENCE_RMS_THRESHOLD",
     "SPARSE_AUDIO_ACTIVITY_RATIO_THRESHOLD",
@@ -34,6 +38,7 @@ __all__ = (
     "SPEECH_ACTIVITY_TRIM_PADDING_SECONDS",
     "ASRAudioTrimResult",
     "ASRAudioQualityProfile",
+    "RepeatedTranscriptTailTrimResult",
     "asr_audio_trim_metadata",
     "audio_quality_profile",
     "audio_rms",
@@ -46,6 +51,8 @@ __all__ = (
     "speech_activity_ratio",
     "speech_activity_seconds",
     "speech_activity_supports_transcript_text",
+    "repeated_transcript_tail_trim_metadata",
+    "trim_repeated_transcript_tail",
     "trim_to_speech_activity",
     "transcript_word_count",
 )
@@ -67,6 +74,13 @@ MIN_SPEECH_ACTIVITY_SECONDS = 0.5
 MIN_SHORT_CHUNK_SPEECH_ACTIVITY_SECONDS = 0.25
 MIN_SPEECH_ACTIVITY_RATIO = 0.18
 NO_SPEECH_REJECT_THRESHOLD = 0.75
+REPEATED_TRANSCRIPT_TAIL_MIN_REPEATS = 3
+REPEATED_TRANSCRIPT_TAIL_MAX_UNIT_WORDS = 8
+REPEATED_TRANSCRIPT_TAIL_MIN_UNIT_CHARS = 8
+_REPEATED_TRANSCRIPT_SENTENCE_RE = re.compile(
+    r"\s*[^.!?\u2026]+(?:[.!?\u2026]+|$)",
+    re.UNICODE,
+)
 
 
 @dataclass(frozen=True)
@@ -91,6 +105,16 @@ class ASRAudioTrimResult:
     @property
     def trimmed(self):
         return self.start_sample > 0 or self.end_sample < self.original_samples
+
+
+@dataclass(frozen=True)
+class RepeatedTranscriptTailTrimResult:
+    text: str
+    trimmed: bool
+    start: int | None = None
+    end: int | None = None
+    repeated_unit: str = ""
+    repeat_count: int = 0
 
 
 _PROFILE_CONFIGS = {
@@ -381,6 +405,143 @@ def should_keep_text(text):
 
 def transcript_word_count(text):
     return len(normalize_transcript_text(text).split())
+
+
+def _normalized_tail_unit(value):
+    normalized = normalize_transcript_text(value)
+    words = normalized.split()
+    compact_chars = len(normalized.replace(" ", ""))
+    if len(words) > REPEATED_TRANSCRIPT_TAIL_MAX_UNIT_WORDS:
+        return "", words, compact_chars
+    if len(words) < 2 and compact_chars < REPEATED_TRANSCRIPT_TAIL_MIN_UNIT_CHARS:
+        return "", words, compact_chars
+    return normalized, words, compact_chars
+
+
+def _sentence_units(text):
+    units = []
+    for match in _REPEATED_TRANSCRIPT_SENTENCE_RE.finditer(text or ""):
+        raw = match.group(0)
+        normalized, words, _compact_chars = _normalized_tail_unit(raw)
+        if normalized:
+            units.append(
+                {
+                    "start": match.start(),
+                    "end": match.end(),
+                    "raw": raw,
+                    "normalized": normalized,
+                    "words": words,
+                }
+            )
+    return units
+
+
+def _trim_repeated_sentence_tail(text, *, min_repeats):
+    units = _sentence_units(text)
+    if not units:
+        return None
+    last = units[-1]
+    count = 1
+    index = len(units) - 2
+    while index >= 0 and units[index]["normalized"] == last["normalized"]:
+        count += 1
+        index -= 1
+    if count < min_repeats:
+        return None
+    start = units[index + 1]["start"]
+    return RepeatedTranscriptTailTrimResult(
+        text=text[:start].rstrip(),
+        trimmed=True,
+        start=start,
+        end=len(text),
+        repeated_unit=last["raw"].strip(),
+        repeat_count=count,
+    )
+
+
+def _word_units(text):
+    units = []
+    for match in re.finditer(r"\w+", text or "", re.UNICODE):
+        normalized = normalize_transcript_text(match.group(0))
+        if normalized:
+            units.append(
+                {
+                    "start": match.start(),
+                    "end": match.end(),
+                    "normalized": normalized,
+                }
+            )
+    return units
+
+
+def _trim_repeated_word_tail(text, *, min_repeats, max_unit_words):
+    words = _word_units(text)
+    if len(words) < min_repeats * 2:
+        return None
+    max_words = min(max_unit_words, len(words) // min_repeats)
+    for unit_words in range(max_words, 1, -1):
+        tail = [word["normalized"] for word in words[-unit_words:]]
+        normalized = " ".join(tail)
+        normalized, _words, _compact_chars = _normalized_tail_unit(normalized)
+        if not normalized:
+            continue
+        count = 1
+        before = len(words) - unit_words
+        while before - unit_words >= 0:
+            candidate = [
+                word["normalized"]
+                for word in words[before - unit_words:before]
+            ]
+            if candidate != tail:
+                break
+            count += 1
+            before -= unit_words
+        if count < min_repeats:
+            continue
+        start = words[len(words) - count * unit_words]["start"]
+        return RepeatedTranscriptTailTrimResult(
+            text=text[:start].rstrip(" \t\r\n,;:-"),
+            trimmed=True,
+            start=start,
+            end=len(text),
+            repeated_unit=text[words[-unit_words]["start"]:words[-1]["end"]].strip(),
+            repeat_count=count,
+        )
+    return None
+
+
+def trim_repeated_transcript_tail(
+    text,
+    *,
+    min_repeats=REPEATED_TRANSCRIPT_TAIL_MIN_REPEATS,
+    max_unit_words=REPEATED_TRANSCRIPT_TAIL_MAX_UNIT_WORDS,
+):
+    value = str(text or "")
+    if not value.strip():
+        return RepeatedTranscriptTailTrimResult(value, False)
+    min_repeats = max(2, int(min_repeats))
+    max_unit_words = max(2, int(max_unit_words))
+    result = _trim_repeated_sentence_tail(value, min_repeats=min_repeats)
+    if result is not None:
+        return result
+    result = _trim_repeated_word_tail(
+        value,
+        min_repeats=min_repeats,
+        max_unit_words=max_unit_words,
+    )
+    if result is not None:
+        return result
+    return RepeatedTranscriptTailTrimResult(value, False)
+
+
+def repeated_transcript_tail_trim_metadata(result):
+    return {
+        "trimmed": bool(getattr(result, "trimmed", False)),
+        "start": getattr(result, "start", None),
+        "end": getattr(result, "end", None),
+        "repeated_unit": str(getattr(result, "repeated_unit", "") or ""),
+        "repeat_count": int(getattr(result, "repeat_count", 0) or 0),
+    }
 
 
 def speech_activity_supports_transcript_text(

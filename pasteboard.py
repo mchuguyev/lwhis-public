@@ -7,6 +7,8 @@ import time
 CLIPBOARD_SETTLE_SECONDS = 0.08
 PASTE_SHORTCUT_KEY_HOLD_SECONDS = 0.03
 PASTE_COMPLETION_WAIT_SECONDS = 1.2
+PASTE_COMPLETION_WAIT_MAX_SECONDS = 4.0
+PASTE_COMPLETION_WAIT_SECONDS_PER_1000_CHARS = 1.0
 VIRTUAL_KEY_V = 9
 CG_HID_EVENT_TAP = 0
 CG_EVENT_FLAG_MASK_COMMAND = 1 << 20
@@ -254,6 +256,12 @@ def schedule_delayed_restore(delay_seconds, callback):
     return timer
 
 
+def paste_completion_wait_seconds(text):
+    length = len(str(text or ""))
+    extra = (length / 1000.0) * PASTE_COMPLETION_WAIT_SECONDS_PER_1000_CHARS
+    return min(PASTE_COMPLETION_WAIT_MAX_SECONDS, PASTE_COMPLETION_WAIT_SECONDS + extra)
+
+
 def paste_text(
     text,
     run=subprocess.run,
@@ -299,11 +307,12 @@ def paste_text(
             restore_clipboard(original_clipboard)
             note("[insert] paste shortcut could not be posted; clipboard restored")
             return False
+        restore_delay = paste_completion_wait_seconds(text)
         if wait_for_clipboard_restore:
-            sleep(PASTE_COMPLETION_WAIT_SECONDS)
+            sleep(restore_delay)
             restore_original_clipboard()
         else:
-            schedule_restore(PASTE_COMPLETION_WAIT_SECONDS, restore_original_clipboard)
+            schedule_restore(restore_delay, restore_original_clipboard)
         return True
     except Exception as exc:
         if copied_new_text:
