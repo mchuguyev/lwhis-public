@@ -6,6 +6,12 @@ import time
 from dataclasses import dataclass
 
 
+DICTATION_PROCESSING_STATS_SETTINGS_KEY = "dictation_processing_stats"
+DICTATION_PROCESSING_ESTIMATE_DEFAULT_SCALE = 1.0
+DICTATION_PROCESSING_ESTIMATE_MIN_SCALE = 0.2
+DICTATION_PROCESSING_ESTIMATE_MAX_SCALE = 3.0
+DICTATION_PROCESSING_ESTIMATE_MIN_SAMPLE_AUDIO_SECONDS = 1.0
+DICTATION_PROCESSING_ESTIMATE_MIN_EXPECTED_SECONDS = 0.25
 DICTATION_REWARM_EXTRA_DEFAULT_SECONDS = 18.0
 DICTATION_REWARM_EXTRA_MIN_SECONDS = 4.0
 DICTATION_REWARM_EXTRA_MAX_SECONDS = 30.0
@@ -34,6 +40,157 @@ def clamp_dictation_rewarm_extra_seconds(value):
         DICTATION_REWARM_EXTRA_MIN_SECONDS,
         min(DICTATION_REWARM_EXTRA_MAX_SECONDS, extra),
     )
+
+
+def _clamp(value, low, high):
+    return min(high, max(low, float(value)))
+
+
+def _safe_float(value, default=0.0):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def _safe_int(value, default=0):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return int(default)
+
+
+def clamp_dictation_processing_estimate_scale(value):
+    try:
+        scale = float(value)
+    except (TypeError, ValueError):
+        scale = DICTATION_PROCESSING_ESTIMATE_DEFAULT_SCALE
+    return _clamp(
+        scale,
+        DICTATION_PROCESSING_ESTIMATE_MIN_SCALE,
+        DICTATION_PROCESSING_ESTIMATE_MAX_SCALE,
+    )
+
+
+def _legacy_totals_from_scale(*, scale, sample_count):
+    if sample_count <= 0:
+        return 0.0, 0.0
+    expected_seconds = float(sample_count) * DICTATION_PROCESSING_ESTIMATE_MIN_SAMPLE_AUDIO_SECONDS
+    elapsed_seconds = clamp_dictation_processing_estimate_scale(scale) * expected_seconds
+    return expected_seconds, elapsed_seconds
+
+
+def normalize_dictation_processing_stats(value):
+    if not isinstance(value, dict):
+        return {}
+    result = {}
+    for model_key, raw in value.items():
+        model_key = str(model_key or "").strip()
+        if not model_key:
+            continue
+        if not isinstance(raw, dict):
+            raw = {}
+        sample_count = max(0, _safe_int(raw.get("sample_count"), 0))
+        total_expected_seconds = max(
+            0.0,
+            _safe_float(raw.get("total_expected_seconds"), 0.0),
+        )
+        total_elapsed_seconds = max(
+            0.0,
+            _safe_float(raw.get("total_elapsed_seconds"), 0.0),
+        )
+        total_audio_seconds = max(
+            0.0,
+            _safe_float(raw.get("total_audio_seconds"), 0.0),
+        )
+        scale = clamp_dictation_processing_estimate_scale(
+            raw.get("estimate_scale", DICTATION_PROCESSING_ESTIMATE_DEFAULT_SCALE)
+        )
+        if total_expected_seconds > 0.0 and total_elapsed_seconds > 0.0:
+            scale = total_elapsed_seconds / total_expected_seconds
+        result[model_key] = {
+            "estimate_scale": clamp_dictation_processing_estimate_scale(scale),
+            "sample_count": sample_count,
+            "total_audio_seconds": total_audio_seconds,
+            "total_expected_seconds": total_expected_seconds,
+            "total_elapsed_seconds": total_elapsed_seconds,
+        }
+    return result
+
+
+def dictation_estimate_scale_for_model(stats, model_key):
+    model_key = str(model_key or "").strip()
+    if not model_key:
+        return DICTATION_PROCESSING_ESTIMATE_DEFAULT_SCALE
+    normalized = normalize_dictation_processing_stats(stats)
+    return normalized.get(model_key, {}).get(
+        "estimate_scale",
+        DICTATION_PROCESSING_ESTIMATE_DEFAULT_SCALE,
+    )
+
+
+def update_dictation_model_estimate_scale(
+    stats,
+    model_key,
+    *,
+    audio_duration_seconds,
+    expected_seconds,
+    elapsed_seconds,
+):
+    model_key = str(model_key or "").strip()
+    normalized = normalize_dictation_processing_stats(stats)
+    if not model_key:
+        return normalized
+    try:
+        audio_duration = float(audio_duration_seconds)
+        expected = float(expected_seconds)
+        elapsed = float(elapsed_seconds)
+    except (TypeError, ValueError):
+        return normalized
+    if (
+        audio_duration < DICTATION_PROCESSING_ESTIMATE_MIN_SAMPLE_AUDIO_SECONDS
+        or expected < DICTATION_PROCESSING_ESTIMATE_MIN_EXPECTED_SECONDS
+        or elapsed <= 0.0
+    ):
+        return normalized
+
+    sample_scale = clamp_dictation_processing_estimate_scale(elapsed / expected)
+    current = normalized.get(
+        model_key,
+        {
+            "estimate_scale": DICTATION_PROCESSING_ESTIMATE_DEFAULT_SCALE,
+            "sample_count": 0,
+            "total_audio_seconds": 0.0,
+            "total_expected_seconds": 0.0,
+            "total_elapsed_seconds": 0.0,
+        },
+    )
+    old_count = int(current.get("sample_count", 0))
+    total_expected_seconds = float(current.get("total_expected_seconds") or 0.0)
+    total_elapsed_seconds = float(current.get("total_elapsed_seconds") or 0.0)
+    if total_expected_seconds <= 0.0 and old_count > 0:
+        total_expected_seconds, total_elapsed_seconds = _legacy_totals_from_scale(
+            scale=float(current.get("estimate_scale", DICTATION_PROCESSING_ESTIMATE_DEFAULT_SCALE)),
+            sample_count=old_count,
+        )
+    total_audio_seconds = float(current.get("total_audio_seconds") or 0.0) + audio_duration
+    total_expected_seconds += expected
+    total_elapsed_seconds += sample_scale * expected
+    estimate_scale = total_elapsed_seconds / total_expected_seconds
+    normalized[model_key] = {
+        "estimate_scale": clamp_dictation_processing_estimate_scale(estimate_scale),
+        "sample_count": old_count + 1,
+        "total_audio_seconds": total_audio_seconds,
+        "total_expected_seconds": total_expected_seconds,
+        "total_elapsed_seconds": total_elapsed_seconds,
+    }
+    return normalized
+
+
+def dictation_processing_stats_to_settings(stats):
+    return {
+        DICTATION_PROCESSING_STATS_SETTINGS_KEY: normalize_dictation_processing_stats(stats),
+    }
 
 
 def estimated_dictation_processing_seconds(*, model_key, base_seconds):

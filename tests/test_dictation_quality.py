@@ -12,6 +12,7 @@ from dictation_quality import (
     dictation_transcribe_kwargs,
     normalize_dictation_model_key,
     should_transcribe_dictation_audio,
+    prepare_dictation_audio_for_asr,
     trim_dictation_audio,
 )
 from dictation_language import DICTATION_LANGUAGE_ENGLISH_RUSSIAN
@@ -158,6 +159,22 @@ class DictationQualityTests(unittest.TestCase):
         self.assertTrue(
             should_transcribe_dictation_audio(trimmed.audio, sample_rate=sample_rate)
         )
+
+    def test_prepare_dictation_audio_for_asr_trims_before_speech_decision(self):
+        sample_rate = 16000
+        audio = np.zeros(sample_rate * 12, dtype=np.float32)
+        start = sample_rate * 6
+        stop = sample_rate * 7
+        t = np.arange(stop - start, dtype=np.float32) / float(sample_rate)
+        audio[start:stop] = np.sin(2.0 * np.pi * 440.0 * t).astype(np.float32) * 0.04
+
+        preparation = prepare_dictation_audio_for_asr(audio, sample_rate=sample_rate)
+
+        self.assertTrue(preparation.should_transcribe)
+        self.assertTrue(preparation.trimmed)
+        self.assertLess(len(preparation.audio), len(audio))
+        self.assertGreaterEqual(preparation.active_seconds, 1.0)
+        self.assertGreater(preparation.speech_activity_ratio, 0.4)
 
     def test_dictation_audio_gate_rejects_low_frequency_non_speech_noise(self):
         t = np.arange(16000 * 4, dtype=np.float32) / 16000.0

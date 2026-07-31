@@ -158,7 +158,10 @@ class DictationRestartWiringTests(unittest.TestCase):
         self.assertIn("_quit_after_restart", source)
         self.assertIn("_release_app_locks()", source)
         self.assertIn("delayed_relaunch_helper_command(", source)
+        self.assertIn("fallback_relaunch_command_for_process(", source)
+        self.assertIn("fallback_command=fallback_command", source)
         self.assertIn("wait_pid=os.getpid()", source)
+        self.assertIn("confirm_lock_path=self._app_mode.lock_files[0]", source)
 
 
 if __name__ == "__main__":

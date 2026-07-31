@@ -4,8 +4,12 @@ import unittest
 from dictation_processing_estimate import (
     DICTATION_REWARM_EXTRA_DEFAULT_SECONDS,
     DICTATION_SERVER_START_EXTRA_SECONDS,
+    dictation_estimate_scale_for_model,
+    dictation_processing_stats_to_settings,
     estimated_dictation_processing_seconds,
     estimated_dictation_rewarm_extra_seconds,
+    normalize_dictation_processing_stats,
+    update_dictation_model_estimate_scale,
     updated_dictation_rewarm_extra_seconds,
     wall_times_are_different_local_days,
 )
@@ -35,6 +39,99 @@ class DictationProcessingEstimateTests(unittest.TestCase):
         )
 
         self.assertEqual(estimate, 1.0)
+
+    def test_missing_processing_stats_use_default_scale(self):
+        self.assertEqual(dictation_estimate_scale_for_model({}, "turbo"), 1.0)
+
+    def test_processing_stats_use_expected_weighted_average(self):
+        stats = {
+            "turbo": {
+                "estimate_scale": 0.5,
+                "sample_count": 50,
+                "total_audio_seconds": 1000.0,
+                "total_expected_seconds": 500.0,
+                "total_elapsed_seconds": 250.0,
+            }
+        }
+
+        updated = update_dictation_model_estimate_scale(
+            stats,
+            "turbo",
+            audio_duration_seconds=100.0,
+            expected_seconds=100.0,
+            elapsed_seconds=100.0,
+        )
+
+        self.assertAlmostEqual(updated["turbo"]["estimate_scale"], 350.0 / 600.0)
+        self.assertEqual(updated["turbo"]["sample_count"], 51)
+        self.assertEqual(updated["turbo"]["total_audio_seconds"], 1100.0)
+        self.assertEqual(updated["turbo"]["total_expected_seconds"], 600.0)
+        self.assertEqual(updated["turbo"]["total_elapsed_seconds"], 350.0)
+
+    def test_longer_expected_samples_have_more_weight(self):
+        stats = update_dictation_model_estimate_scale(
+            {},
+            "turbo",
+            audio_duration_seconds=10.0,
+            expected_seconds=5.0,
+            elapsed_seconds=5.0,
+        )
+
+        updated = update_dictation_model_estimate_scale(
+            stats,
+            "turbo",
+            audio_duration_seconds=100.0,
+            expected_seconds=100.0,
+            elapsed_seconds=20.0,
+        )
+
+        self.assertAlmostEqual(updated["turbo"]["estimate_scale"], 25.0 / 105.0)
+
+    def test_processing_stats_ignore_tiny_or_invalid_samples(self):
+        stats = {"turbo": {"estimate_scale": 0.5, "sample_count": 2}}
+
+        self.assertEqual(
+            update_dictation_model_estimate_scale(
+                stats,
+                "turbo",
+                audio_duration_seconds=0.5,
+                expected_seconds=5.0,
+                elapsed_seconds=3.0,
+            ),
+            normalize_dictation_processing_stats(stats),
+        )
+        self.assertEqual(
+            update_dictation_model_estimate_scale(
+                stats,
+                "turbo",
+                audio_duration_seconds=5.0,
+                expected_seconds=0.0,
+                elapsed_seconds=3.0,
+            ),
+            normalize_dictation_processing_stats(stats),
+        )
+
+    def test_processing_stats_to_settings_uses_stable_key(self):
+        payload = dictation_processing_stats_to_settings(
+            {
+                "turbo": {
+                    "estimate_scale": 0.42,
+                    "sample_count": 3,
+                    "total_audio_seconds": 120.0,
+                    "total_expected_seconds": 30.0,
+                    "total_elapsed_seconds": 12.6,
+                }
+            }
+        )
+
+        self.assertEqual(
+            payload["dictation_processing_stats"]["turbo"]["estimate_scale"],
+            0.42,
+        )
+        self.assertEqual(
+            payload["dictation_processing_stats"]["turbo"]["sample_count"],
+            3,
+        )
 
     def test_pending_warmup_counts_remaining_rewarm_time(self):
         estimate = estimated_dictation_rewarm_extra_seconds(

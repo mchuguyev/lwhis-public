@@ -38,14 +38,19 @@ __all__ = (
     "SPEECH_ACTIVITY_TRIM_PADDING_SECONDS",
     "ASRAudioTrimResult",
     "ASRAudioQualityProfile",
+    "ASRAudioPreparationResult",
     "RepeatedTranscriptTailTrimResult",
+    "asr_audio_preparation_metadata",
     "asr_audio_trim_metadata",
     "audio_quality_profile",
+    "audio_peak",
     "audio_rms",
     "has_sufficient_speech_activity",
     "is_low_confidence_audio",
     "is_silent_audio",
+    "is_standalone_subtitle_artifact",
     "normalize_transcript_text",
+    "prepare_audio_for_asr",
     "should_keep_result",
     "should_keep_text",
     "speech_activity_ratio",
@@ -82,6 +87,30 @@ _REPEATED_TRANSCRIPT_SENTENCE_RE = re.compile(
     re.UNICODE,
 )
 
+_ARTIFACT_PUNCT_RE = re.compile(r"[^\w\s]+", re.UNICODE)
+_ARTIFACT_MAX_WORDS = 16
+_SUBTITLE_ARTIFACT_PREFIXES = (
+    "subtitle by",
+    "subtitles by",
+    "caption by",
+    "captions by",
+    "captioned by",
+    "subtitling by",
+)
+_VIDEO_CLOSING_PREFIXES = ("thank you for watching", "thanks for watching")
+_VIDEO_ARTIFACT_PREFIXES = ("see you in the next video", "see you next video")
+_RU_SUBTITLE_PREFIX = "\u0441\u0443\u0431\u0442\u0438\u0442\u0440"
+_RU_CONTINUED_PREFIX = "\u043f\u0440\u043e\u0434\u043e\u043b\u0436\u0435\u043d\u0438"
+_RU_CONTINUED_MARKER = "\u0441\u043b\u0435\u0434\u0443\u0435\u0442"
+_RU_CREDIT_MARKERS = (
+    "\u0441\u0434\u0435\u043b\u0430\u043b",
+    "\u0441\u0434\u0435\u043b\u0430\u043b\u0430",
+    "\u0441\u0434\u0435\u043b\u0430\u043d\u043e",
+    "\u0430\u0432\u0442\u043e\u0440",
+    "\u043f\u043e\u0434\u0433\u043e\u0442\u043e\u0432\u0438\u043b",
+    "\u043f\u043e\u0434\u0433\u043e\u0442\u043e\u0432\u0438\u043b\u0430",
+)
+
 
 @dataclass(frozen=True)
 class ASRAudioQualityProfile:
@@ -105,6 +134,23 @@ class ASRAudioTrimResult:
     @property
     def trimmed(self):
         return self.start_sample > 0 or self.end_sample < self.original_samples
+
+
+@dataclass(frozen=True)
+class ASRAudioPreparationResult:
+    audio: np.ndarray
+    should_transcribe: bool
+    reason: str
+    trim: ASRAudioTrimResult
+    active_seconds: float
+    total_seconds: float
+    speech_activity_ratio: float
+    rms: float
+    peak: float
+
+    @property
+    def trimmed(self):
+        return self.trim.trimmed
 
 
 @dataclass(frozen=True)
@@ -148,28 +194,68 @@ def audio_rms(audio):
     return float(np.sqrt(np.mean(arr * arr)))
 
 
+def audio_peak(audio):
+    arr = np.asarray(audio, dtype=np.float32).reshape(-1)
+    if arr.size == 0:
+        return 0.0
+    return float(np.max(np.abs(arr)))
+
+
 def is_silent_audio(audio):
     arr = np.asarray(audio, dtype=np.float32).reshape(-1)
     if arr.size == 0:
         return True
-    peak = float(np.max(np.abs(arr)))
-    return audio_rms(arr) < SILENCE_RMS_THRESHOLD and peak < SILENCE_PEAK_THRESHOLD
+    return audio_rms(arr) < SILENCE_RMS_THRESHOLD and audio_peak(arr) < SILENCE_PEAK_THRESHOLD
 
 
 def is_low_confidence_audio(audio):
     arr = np.asarray(audio, dtype=np.float32).reshape(-1)
     if arr.size == 0:
         return True
-    peak = float(np.max(np.abs(arr)))
     return (
         audio_rms(arr) < LOW_CONFIDENCE_AUDIO_RMS_THRESHOLD
-        and peak < LOW_CONFIDENCE_AUDIO_PEAK_THRESHOLD
+        and audio_peak(arr) < LOW_CONFIDENCE_AUDIO_PEAK_THRESHOLD
     )
 
 
 def normalize_transcript_text(text):
     clean = " ".join((text or "").lower().strip().split())
     return clean.strip(".,!?\u2026:; ")
+
+
+def _artifact_normalize(text):
+    value = _ARTIFACT_PUNCT_RE.sub(" ", str(text or "").casefold())
+    return " ".join(value.split())
+
+
+def _starts_with_phrase(value, phrase):
+    return value == phrase or value.startswith(f"{phrase} ")
+
+
+def _starts_with_any_phrase(value, phrases):
+    return any(_starts_with_phrase(value, phrase) for phrase in phrases)
+
+
+def is_standalone_subtitle_artifact(text):
+    normalized = _artifact_normalize(text)
+    if not normalized:
+        return False
+    words = normalized.split()
+    if len(words) > _ARTIFACT_MAX_WORDS:
+        return False
+    if _starts_with_any_phrase(normalized, _SUBTITLE_ARTIFACT_PREFIXES):
+        return True
+    if "amara org" in normalized and len(words) <= 12:
+        return True
+    if _starts_with_any_phrase(normalized, _VIDEO_CLOSING_PREFIXES):
+        return True
+    if _starts_with_any_phrase(normalized, _VIDEO_ARTIFACT_PREFIXES):
+        return True
+    if _starts_with_phrase(normalized, "to be continued"):
+        return True
+    if normalized.startswith(_RU_SUBTITLE_PREFIX):
+        return len(words) <= 6 or any(marker in normalized for marker in _RU_CREDIT_MARKERS)
+    return normalized.startswith(_RU_CONTINUED_PREFIX) and _RU_CONTINUED_MARKER in normalized
 
 
 @lru_cache(maxsize=8)
@@ -351,6 +437,78 @@ def asr_audio_trim_metadata(result, *, sample_rate=16000):
     }
 
 
+def _untrimmed_audio_result(audio):
+    arr = np.asarray(audio, dtype=np.float32).reshape(-1)
+    return ASRAudioTrimResult(
+        audio=arr.astype(np.float32, copy=True),
+        start_sample=0,
+        end_sample=arr.size,
+        original_samples=arr.size,
+        active_start_sample=None,
+        active_end_sample=None,
+        padding_seconds=0.0,
+    )
+
+
+def prepare_audio_for_asr(
+    audio,
+    *,
+    sample_rate=16000,
+    profile=DEFAULT_ASR_AUDIO_PROFILE,
+    trim=True,
+):
+    config = audio_quality_profile(profile)
+    trim_result = (
+        trim_to_speech_activity(
+            audio,
+            sample_rate=sample_rate,
+            profile=config,
+        )
+        if trim
+        else _untrimmed_audio_result(audio)
+    )
+    prepared_audio = trim_result.audio
+    active_seconds, total_seconds = speech_activity_seconds(
+        prepared_audio,
+        sample_rate=sample_rate,
+        profile=config,
+    )
+    ratio = active_seconds / total_seconds if total_seconds > 0.0 else 0.0
+    should_transcribe = has_sufficient_speech_activity(
+        prepared_audio,
+        sample_rate=sample_rate,
+        profile=config,
+    )
+    reason = ""
+    if not should_transcribe:
+        reason = "silent audio" if is_silent_audio(prepared_audio) else "insufficient speech activity"
+    return ASRAudioPreparationResult(
+        audio=prepared_audio,
+        should_transcribe=should_transcribe,
+        reason=reason,
+        trim=trim_result,
+        active_seconds=active_seconds,
+        total_seconds=total_seconds,
+        speech_activity_ratio=ratio,
+        rms=audio_rms(prepared_audio),
+        peak=audio_peak(prepared_audio),
+    )
+
+
+def asr_audio_preparation_metadata(result, *, sample_rate=16000):
+    return {
+        "should_transcribe": bool(getattr(result, "should_transcribe", False)),
+        "reason": str(getattr(result, "reason", "") or ""),
+        "trimmed": bool(getattr(result, "trimmed", False)),
+        "duration_seconds": float(getattr(result, "total_seconds", 0.0) or 0.0),
+        "speech_activity_seconds": float(getattr(result, "active_seconds", 0.0) or 0.0),
+        "speech_activity_ratio": float(getattr(result, "speech_activity_ratio", 0.0) or 0.0),
+        "audio_rms": float(getattr(result, "rms", 0.0) or 0.0),
+        "audio_peak": float(getattr(result, "peak", 0.0) or 0.0),
+        "trim": asr_audio_trim_metadata(getattr(result, "trim", None), sample_rate=sample_rate),
+    }
+
+
 def speech_activity_ratio(
     audio,
     *,
@@ -399,6 +557,8 @@ def has_sufficient_speech_activity(
 def should_keep_text(text):
     clean = (text or "").strip()
     if not clean:
+        return False
+    if is_standalone_subtitle_artifact(clean):
         return False
     return clean.upper() not in {"[SILENCE]", "[BLANK_AUDIO]"}
 

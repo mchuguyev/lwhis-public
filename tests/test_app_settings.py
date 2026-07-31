@@ -61,6 +61,36 @@ class AppSettingsStoreTests(unittest.TestCase):
         self.assertEqual(live["live_chunk_seconds"], 4.0)
         self.assertEqual(shared["prompt_glossary_terms"], ["BlackHole"])
 
+    def test_save_keeps_dictation_processing_stats_in_dictation_settings(self):
+        from app_settings import (
+            DICTATION_SETTINGS_NAME,
+            LIVE_SETTINGS_NAME,
+            save_app_settings,
+        )
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            save_app_settings(root, {
+                "dictation_processing_stats": {
+                    "turbo": {
+                        "estimate_scale": 0.42,
+                        "sample_count": 3,
+                    }
+                },
+                "live_processing_stats": {
+                    "diarization": {
+                        "duration_ratio": 0.25,
+                    }
+                },
+            })
+
+            dictation = json.loads((root / DICTATION_SETTINGS_NAME).read_text())
+            live = json.loads((root / LIVE_SETTINGS_NAME).read_text())
+
+        self.assertIn("dictation_processing_stats", dictation)
+        self.assertNotIn("dictation_processing_stats", live)
+        self.assertIn("live_processing_stats", live)
+
     def test_split_files_override_legacy_settings(self):
         from app_settings import DICTATION_SETTINGS_NAME, load_app_settings
 

@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from dictation_debug import DICTATION_DEBUG_SETTINGS_KEY, DICTATION_DEBUG_USER_SET_SETTINGS_KEY
+from dictation_processing_estimate import DICTATION_PROCESSING_STATS_SETTINGS_KEY
 
 
 LEGACY_SETTINGS_NAME = "settings.json"
@@ -19,6 +20,7 @@ DICTATION_SETTINGS_KEYS = frozenset({
     "dictation_input_index",
     "dictation_model_key",
     "audio_mode",
+    DICTATION_PROCESSING_STATS_SETTINGS_KEY,
     DICTATION_DEBUG_SETTINGS_KEY,
     DICTATION_DEBUG_USER_SET_SETTINGS_KEY,
 })

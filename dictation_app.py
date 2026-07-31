@@ -56,17 +56,22 @@ from dictation_debug import (
     json_safe,
 )
 from dictation_clipboard import copied_dictation_notification_message
+from dictation_device_query import query_devices_with_timeout
 from dictation_feedback import (
     DictationFeedback,
     hud_clamped_processing_seconds,
     hud_estimated_processing_seconds,
-    hud_updated_processing_estimate_scale,
 )
 from dictation_help import show_dictation_shortcuts_help
 from dictation_processing_estimate import (
+    DICTATION_PROCESSING_STATS_SETTINGS_KEY,
     DICTATION_REWARM_EXTRA_DEFAULT_SECONDS,
+    dictation_estimate_scale_for_model,
+    dictation_processing_stats_to_settings,
     estimated_dictation_processing_seconds,
     estimated_dictation_rewarm_extra_seconds,
+    normalize_dictation_processing_stats,
+    update_dictation_model_estimate_scale,
     updated_dictation_rewarm_extra_seconds,
 )
 from dictation_language import (
@@ -84,12 +89,12 @@ from dictation_quality import (
     dictation_transcribe_kwargs,
     dictation_transcribe_request,
     normalize_dictation_model_key,
-    should_transcribe_dictation_audio,
-    trim_dictation_audio,
+    prepare_dictation_audio_for_asr,
 )
 from dictation_restart import (
     delayed_relaunch_helper_command,
     dictation_restart_helper_executable,
+    fallback_relaunch_command_for_process,
     relaunch_command_for_process,
     restart_marker_remaining_seconds,
     restart_modifier_hotkey_pressed,
@@ -142,16 +147,25 @@ DICTATION_STREAM_ABORT_TIMEOUT_SECONDS = 0.5
 DICTATION_STREAM_CLOSE_TIMEOUT_SECONDS = 1.0
 RESTART_QUIT_DELAY_SECONDS = 1.0
 DICTATION_MODEL_LOAD_TIMEOUT_SECONDS = 30.0
+AUDIO_DEVICE_QUERY_TIMEOUT_SECONDS = 2.0
 
 
 class LWhisDictation(rumps.App):
     def __init__(self, *, mode=APP_MODE_DICTATION):
         self._ensure_app_storage_dirs()
+        self._cached_devices = []
+        self._log(
+            "[dictation] app booting "
+            f"pid={os.getpid()} executable={sys.executable}"
+        )
         self._app_mode = app_mode_config(mode, app_dir=APP_RUNTIME_DIR)
         self._settings = self._load_settings()
         devices = self._query_devices()
         self._dictation_input_index = self._initial_dictation_input_index(devices, self._settings)
         self._dictation_model_key = self._initial_dictation_model_key(self._settings)
+        self._dictation_processing_stats = normalize_dictation_processing_stats(
+            self._settings.get(DICTATION_PROCESSING_STATS_SETTINGS_KEY)
+        )
         self._audio_mode = self._initial_audio_mode(self._settings)
         self._dictation_debug_capture = dictation_debug_enabled_from_settings(self._settings)
         self._dictation_debug_store = DictationDebugStore()
@@ -185,7 +199,7 @@ class LWhisDictation(rumps.App):
             log=self._log,
         )
         self._dictation_feedback = DictationFeedback(log=self._log)
-        self._hud_processing_estimate_scale = 1.0
+        self._hud_processing_estimate_scale = self._current_processing_estimate_scale()
         self._hud_rewarm_extra_seconds = DICTATION_REWARM_EXTRA_DEFAULT_SECONDS
         self._dictation_warmup_started_at = None
         self._dictation_warmup_generation = 0
@@ -195,7 +209,7 @@ class LWhisDictation(rumps.App):
             self._app_mode.app_name,
             title="◌",
             icon=None,
-            menu=self._make_menu_items(),
+            menu=self._make_menu_items(devices),
             quit_button=None,
         )
 
@@ -222,14 +236,28 @@ class LWhisDictation(rumps.App):
             folder.mkdir(parents=True, exist_ok=True)
 
     def _query_devices(self):
-        try:
-            return sd.query_devices()
-        except Exception:
-            return []
+        devices, ok = query_devices_with_timeout(
+            sd.query_devices,
+            timeout_seconds=AUDIO_DEVICE_QUERY_TIMEOUT_SECONDS,
+            fallback=self._cached_devices,
+            log=self._log,
+        )
+        if ok:
+            self._cached_devices = devices
+        return devices
 
     def _initial_dictation_input_index(self, devices, settings):
         if "dictation_input_index" in settings:
-            return normalize_input_index(devices, settings.get("dictation_input_index"))
+            saved_index = settings.get("dictation_input_index")
+            normalized = normalize_input_index(devices, saved_index)
+            if normalized is not None:
+                return normalized
+            if not devices and saved_index is not None:
+                try:
+                    return int(saved_index)
+                except (TypeError, ValueError):
+                    return None
+            return None
         return default_dictation_input_index(devices, settings.get("mic_index"))
 
     def _initial_audio_mode(self, settings):
@@ -241,11 +269,11 @@ class LWhisDictation(rumps.App):
     def _initial_dictation_model_key(self, settings):
         return normalize_dictation_model_key(settings.get("dictation_model_key", DICTATION_MODEL_KEY))
 
-    def _input_name(self, index):
-        return input_device_name(self._query_devices(), index)
+    def _input_name(self, index, devices=None):
+        return input_device_name(self._query_devices() if devices is None else devices, index)
 
-    def _dictation_input_name(self):
-        return self._input_name(self._dictation_input_index)
+    def _dictation_input_name(self, devices=None):
+        return self._input_name(self._dictation_input_index, devices=devices)
 
     def _dictation_input_is_blackhole(self):
         return is_blackhole_device_name(self._dictation_input_name())
@@ -318,18 +346,19 @@ class LWhisDictation(rumps.App):
             payload[DICTATION_DEBUG_SETTINGS_KEY] = self._dictation_debug_capture
             if self._settings.get(DICTATION_DEBUG_USER_SET_SETTINGS_KEY):
                 payload[DICTATION_DEBUG_USER_SET_SETTINGS_KEY] = True
+            payload.update(dictation_processing_stats_to_settings(self._dictation_processing_stats))
             payload["prompt_glossary_terms"] = list(self._prompt_glossary_terms)
             self._settings = payload
             save_app_settings(APP_SETTINGS_DIR, payload)
         except Exception:
             pass
 
-    def _make_menu_items(self):
-        devices = self._query_devices()
+    def _make_menu_items(self, devices=None):
+        devices = self._query_devices() if devices is None else devices
         input_devices = [(i, dev) for i, dev in enumerate(devices) if dev.get("max_input_channels", 0) > 0]
 
         items = [
-            rumps.MenuItem(f"🎙️ Dictation: {self._dictation_input_name()}"),
+            rumps.MenuItem(f"🎙️ Dictation: {self._dictation_input_name(devices)}"),
             self._make_model_submenu(f"🧠 Model: {dictation_model_label(self._dictation_model_key)}"),
             None,
             self._make_dictation_menu(input_devices),
@@ -426,7 +455,7 @@ class LWhisDictation(rumps.App):
         self._dictation_model_key = model_key
         self._dictation_model_loaded.clear()
         self._last_asr_completed_wall_time = None
-        self._hud_processing_estimate_scale = 1.0
+        self._hud_processing_estimate_scale = self._current_processing_estimate_scale()
         self._save_settings()
         self._refresh_menu()
         self._startup_loading = True
@@ -559,15 +588,19 @@ class LWhisDictation(rumps.App):
 
     def _schedule_relaunch(self):
         command = relaunch_command_for_process()
+        fallback_command = fallback_relaunch_command_for_process()
         helper_command = delayed_relaunch_helper_command(
             command,
+            fallback_command=fallback_command,
             helper_executable=self._restart_helper_executable(),
             wait_pid=os.getpid(),
             log_path=LOG_FILE,
+            confirm_lock_path=self._app_mode.lock_files[0] if self._app_mode.lock_files else None,
         )
         self._log(
             "[dictation] restart helper scheduled "
-            f"helper={helper_command[0]} command={command} wait_pid={os.getpid()}"
+            f"helper={helper_command[0]} command={command} "
+            f"fallback_command={fallback_command} wait_pid={os.getpid()}"
         )
         subprocess.Popen(
             helper_command,
@@ -922,6 +955,12 @@ class LWhisDictation(rumps.App):
         except Exception:
             return True
 
+    def _current_processing_estimate_scale(self):
+        return dictation_estimate_scale_for_model(
+            self._dictation_processing_stats,
+            self._dictation_model_key,
+        )
+
     def _current_rewarm_estimate(self):
         return estimated_dictation_rewarm_extra_seconds(
             model_loaded=self._dictation_model_loaded.is_set(),
@@ -935,6 +974,38 @@ class LWhisDictation(rumps.App):
 
     def _mark_asr_activity_completed(self):
         self._last_asr_completed_wall_time = time.time()
+
+    def _update_processing_estimate_scale(
+        self,
+        *,
+        model_key,
+        audio_duration_seconds,
+        base_processing_seconds,
+        actual_processing_seconds,
+        fallback_ran,
+        error,
+    ):
+        if fallback_ran or error:
+            return
+        previous_stats = self._dictation_processing_stats
+        previous_scale = self._hud_processing_estimate_scale
+        self._dictation_processing_stats = update_dictation_model_estimate_scale(
+            self._dictation_processing_stats,
+            model_key,
+            audio_duration_seconds=audio_duration_seconds,
+            expected_seconds=base_processing_seconds,
+            elapsed_seconds=actual_processing_seconds,
+        )
+        self._hud_processing_estimate_scale = self._current_processing_estimate_scale()
+        if self._dictation_processing_stats != previous_stats:
+            model_stats = self._dictation_processing_stats.get(model_key, {})
+            self._save_settings()
+            self._log(
+                "[dictation] processing estimate updated "
+                f"model={model_key} "
+                f"scale={previous_scale:.2f}->{self._hud_processing_estimate_scale:.2f} "
+                f"samples={int(model_stats.get('sample_count', 0))}"
+            )
 
     def _update_rewarm_extra_estimate(
         self,
@@ -1010,11 +1081,12 @@ class LWhisDictation(rumps.App):
                 captured_audio,
                 sample_rate=SAMPLE_RATE,
             )
-            audio_trim = trim_dictation_audio(captured_audio, sample_rate=SAMPLE_RATE)
+            audio_preparation = prepare_dictation_audio_for_asr(captured_audio, sample_rate=SAMPLE_RATE)
+            audio_trim = audio_preparation.trim
             audio_trim_metrics = asr_audio_trim_metadata(audio_trim, sample_rate=SAMPLE_RATE)
             audio = audio_trim.audio
             audio_metrics = dictation_audio_quality_metrics(audio, sample_rate=SAMPLE_RATE)
-            if not should_transcribe_dictation_audio(audio, sample_rate=SAMPLE_RATE):
+            if not audio_preparation.should_transcribe:
                 self._dictation_feedback.hide_processing()
                 self._pending_state = "idle"
                 self._log(
@@ -1213,10 +1285,13 @@ class LWhisDictation(rumps.App):
                     processing_elapsed = time.monotonic() - processing_started_at
                     previous_hud_scale = self._hud_processing_estimate_scale
                     scale_elapsed = max(0.1, processing_elapsed - rewarm_extra_seconds)
-                    self._hud_processing_estimate_scale = hud_updated_processing_estimate_scale(
-                        self._hud_processing_estimate_scale,
-                        base_processing_seconds,
-                        scale_elapsed,
+                    self._update_processing_estimate_scale(
+                        model_key=model_key,
+                        audio_duration_seconds=audio_metrics["audio_duration_seconds"],
+                        base_processing_seconds=base_processing_seconds,
+                        actual_processing_seconds=scale_elapsed,
+                        fallback_ran=bool(fallback_metadata["fallback_ran"]),
+                        error=error,
                     )
                     rewarm_reason = rewarm_estimate.reason if rewarm_estimate else "warm"
                     self._update_rewarm_extra_estimate(

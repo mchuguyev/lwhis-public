@@ -5,8 +5,11 @@ import numpy as np
 from lwhis_common.asr_audio_filter import (
     ASR_AUDIO_PROFILE_DICTATION,
     ASR_AUDIO_PROFILE_LIVE,
+    asr_audio_preparation_metadata,
     asr_audio_trim_metadata,
     has_sufficient_speech_activity,
+    is_standalone_subtitle_artifact,
+    prepare_audio_for_asr,
     should_keep_result,
     speech_activity_seconds,
     trim_repeated_transcript_tail,
@@ -122,6 +125,47 @@ class ASRAudioFilterTests(unittest.TestCase):
         self.assertFalse(result.trimmed)
         self.assertEqual(len(result.audio), len(audio))
         self.assertIsNone(metadata["active_start_seconds"])
+
+    def test_prepare_audio_for_asr_trims_before_speech_decision(self):
+        sample_rate = 16000
+        audio = np.zeros(sample_rate * 12, dtype=np.float32)
+        start = sample_rate * 6
+        stop = sample_rate * 7
+        t = np.arange(stop - start, dtype=np.float32) / float(sample_rate)
+        audio[start:stop] = np.sin(2.0 * np.pi * 440.0 * t).astype(np.float32) * 0.04
+
+        result = prepare_audio_for_asr(
+            audio,
+            sample_rate=sample_rate,
+            profile=ASR_AUDIO_PROFILE_LIVE,
+        )
+        metadata = asr_audio_preparation_metadata(result, sample_rate=sample_rate)
+
+        self.assertTrue(result.should_transcribe)
+        self.assertTrue(metadata["trimmed"])
+        self.assertLess(metadata["duration_seconds"], 12.0)
+        self.assertGreaterEqual(metadata["speech_activity_seconds"], 1.0)
+
+    def test_prepare_audio_for_asr_rejects_silence(self):
+        result = prepare_audio_for_asr(
+            np.zeros(16000 * 3, dtype=np.float32),
+            sample_rate=16000,
+            profile=ASR_AUDIO_PROFILE_LIVE,
+        )
+
+        self.assertFalse(result.should_transcribe)
+        self.assertEqual(result.reason, "silent audio")
+
+    def test_detects_standalone_subtitle_artifacts(self):
+        self.assertTrue(is_standalone_subtitle_artifact("Subtitles by the Amara.org community"))
+        self.assertTrue(is_standalone_subtitle_artifact("Thank you for watching, and see you in the next video!"))
+        self.assertTrue(is_standalone_subtitle_artifact("To be continued..."))
+
+    def test_keeps_normal_sentences_with_artifact_words(self):
+        self.assertFalse(is_standalone_subtitle_artifact("We need subtitles by Friday for the demo."))
+        self.assertFalse(is_standalone_subtitle_artifact("He said thank you for watching and then moved on."))
+        self.assertTrue(should_keep_result({"text": "We need subtitles by Friday for the demo."}))
+        self.assertFalse(should_keep_result({"text": "Subtitles by the Amara.org community"}))
 
     def test_should_keep_result_reuses_profiled_sparse_audio_check(self):
         audio = np.zeros(16000 * 8, dtype=np.float32)
