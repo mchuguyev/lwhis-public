@@ -15,7 +15,7 @@ DICTATION_MODEL_LABELS = {
     "large-v3": "Large V3",
 }
 DICTATION_DECODE_MODE = LIVE_DECODE_BEAM_3
-DICTATION_WORD_TIMESTAMPS = False
+DICTATION_WORD_TIMESTAMPS = True
 
 
 def normalize_dictation_model_key(value):

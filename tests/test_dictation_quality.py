@@ -38,8 +38,8 @@ class DictationQualityTests(unittest.TestCase):
         self.assertIsNone(kwargs["initial_prompt"])
         self.assertEqual(kwargs["language"], "en")
         self.assertTrue(kwargs["condition_on_previous_text"])
-        self.assertFalse(kwargs["word_timestamps"])
-        self.assertNotIn("hallucination_silence_threshold", kwargs)
+        self.assertTrue(kwargs["word_timestamps"])
+        self.assertEqual(kwargs["hallucination_silence_threshold"], 1.0)
         self.assertEqual(dictation_decode_label(beam_available=True), "Beam 3")
 
     def test_dictation_uses_supplied_active_glossary_prompt(self):
@@ -89,8 +89,8 @@ class DictationQualityTests(unittest.TestCase):
         self.assertEqual(request.priority, ASR_PRIORITY_HIGH)
         self.assertEqual(request.options["temperature"], 0.0)
         self.assertTrue(request.options["condition_on_previous_text"])
-        self.assertFalse(request.options["word_timestamps"])
-        self.assertNotIn("hallucination_silence_threshold", request.options)
+        self.assertTrue(request.options["word_timestamps"])
+        self.assertEqual(request.options["hallucination_silence_threshold"], 1.0)
         self.assertNotIn("beam_size", request.options)
 
     def test_dictation_builds_mixed_language_asr_request(self):
