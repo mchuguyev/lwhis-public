@@ -357,20 +357,65 @@ def speech_activity_seconds(
     return active_seconds, total_seconds
 
 
-def trim_to_speech_activity(
-    audio,
+def _speech_activity_metrics_from_frames(arr, rate, frames):
+    if arr.size == 0 or rate <= 0.0:
+        return 0.0, 0.0, 0.0
+    total_seconds = arr.size / rate
+    active_seconds = 0.0
+    for start, end, active in frames:
+        if active:
+            active_seconds += (end - start) / rate
+    ratio = active_seconds / total_seconds if total_seconds > 0.0 else 0.0
+    return active_seconds, total_seconds, ratio
+
+
+def _speech_activity_metrics_for_range(arr, rate, frames, start_sample, end_sample):
+    start_sample = max(0, int(start_sample))
+    end_sample = min(int(getattr(arr, "size", 0) or 0), int(end_sample))
+    if arr.size == 0 or rate <= 0.0 or end_sample <= start_sample:
+        return 0.0, 0.0, 0.0
+    total_seconds = (end_sample - start_sample) / rate
+    active_seconds = 0.0
+    for frame_start, frame_end, active in frames:
+        if not active:
+            continue
+        overlap_start = max(start_sample, frame_start)
+        overlap_end = min(end_sample, frame_end)
+        if overlap_end > overlap_start:
+            active_seconds += (overlap_end - overlap_start) / rate
+    ratio = active_seconds / total_seconds if total_seconds > 0.0 else 0.0
+    return active_seconds, total_seconds, ratio
+
+
+def _has_sufficient_speech_activity_metrics(
     *,
-    sample_rate=16000,
-    frame_seconds=SPEECH_ACTIVITY_FRAME_SECONDS,
-    padding_seconds=SPEECH_ACTIVITY_TRIM_PADDING_SECONDS,
-    profile=DEFAULT_ASR_AUDIO_PROFILE,
+    active_seconds,
+    total_seconds,
+    ratio,
+    rms,
+    peak,
+    profile,
 ):
-    arr, rate, frames = _speech_activity_frame_ranges(
-        audio,
-        sample_rate=sample_rate,
-        frame_seconds=frame_seconds,
-        profile=profile,
+    if rms < SILENCE_RMS_THRESHOLD and peak < SILENCE_PEAK_THRESHOLD:
+        return False
+    if total_seconds <= 0:
+        return False
+    config = audio_quality_profile(profile)
+    required_seconds = (
+        config.min_short_chunk_speech_activity_seconds
+        if total_seconds < 2.0
+        else config.min_speech_activity_seconds
     )
+    return active_seconds >= required_seconds and ratio >= config.min_speech_activity_ratio
+
+
+def _speech_activity_trim_from_frames(
+    arr,
+    rate,
+    frames,
+    *,
+    padding_seconds=SPEECH_ACTIVITY_TRIM_PADDING_SECONDS,
+):
     if arr.size == 0 or rate <= 0.0:
         return ASRAudioTrimResult(
             audio=arr.astype(np.float32, copy=True),
@@ -405,6 +450,28 @@ def trim_to_speech_activity(
         active_start_sample=active_start,
         active_end_sample=active_end,
         padding_seconds=float(padding_seconds),
+    )
+
+
+def trim_to_speech_activity(
+    audio,
+    *,
+    sample_rate=16000,
+    frame_seconds=SPEECH_ACTIVITY_FRAME_SECONDS,
+    padding_seconds=SPEECH_ACTIVITY_TRIM_PADDING_SECONDS,
+    profile=DEFAULT_ASR_AUDIO_PROFILE,
+):
+    arr, rate, frames = _speech_activity_frame_ranges(
+        audio,
+        sample_rate=sample_rate,
+        frame_seconds=frame_seconds,
+        profile=profile,
+    )
+    return _speech_activity_trim_from_frames(
+        arr,
+        rate,
+        frames,
+        padding_seconds=padding_seconds,
     )
 
 
@@ -458,30 +525,52 @@ def prepare_audio_for_asr(
     trim=True,
 ):
     config = audio_quality_profile(profile)
-    trim_result = (
-        trim_to_speech_activity(
-            audio,
-            sample_rate=sample_rate,
-            profile=config,
-        )
-        if trim
-        else _untrimmed_audio_result(audio)
-    )
-    prepared_audio = trim_result.audio
-    active_seconds, total_seconds = speech_activity_seconds(
-        prepared_audio,
+    arr, rate, frames = _speech_activity_frame_ranges(
+        audio,
         sample_rate=sample_rate,
         profile=config,
     )
-    ratio = active_seconds / total_seconds if total_seconds > 0.0 else 0.0
-    should_transcribe = has_sufficient_speech_activity(
-        prepared_audio,
-        sample_rate=sample_rate,
+    if trim:
+        trim_result = _speech_activity_trim_from_frames(
+            arr,
+            rate,
+            frames,
+        )
+    else:
+        trim_result = ASRAudioTrimResult(
+            audio=arr.astype(np.float32, copy=True),
+            start_sample=0,
+            end_sample=arr.size,
+            original_samples=arr.size,
+            active_start_sample=None,
+            active_end_sample=None,
+            padding_seconds=0.0,
+        )
+    prepared_audio = trim_result.audio
+    active_seconds, total_seconds, ratio = _speech_activity_metrics_for_range(
+        arr,
+        rate,
+        frames,
+        trim_result.start_sample,
+        trim_result.end_sample,
+    )
+    rms = audio_rms(prepared_audio)
+    peak = audio_peak(prepared_audio)
+    should_transcribe = _has_sufficient_speech_activity_metrics(
+        active_seconds=active_seconds,
+        total_seconds=total_seconds,
+        ratio=ratio,
+        rms=rms,
+        peak=peak,
         profile=config,
     )
     reason = ""
     if not should_transcribe:
-        reason = "silent audio" if is_silent_audio(prepared_audio) else "insufficient speech activity"
+        reason = (
+            "silent audio"
+            if rms < SILENCE_RMS_THRESHOLD and peak < SILENCE_PEAK_THRESHOLD
+            else "insufficient speech activity"
+        )
     return ASRAudioPreparationResult(
         audio=prepared_audio,
         should_transcribe=should_transcribe,
@@ -490,8 +579,8 @@ def prepare_audio_for_asr(
         active_seconds=active_seconds,
         total_seconds=total_seconds,
         speech_activity_ratio=ratio,
-        rms=audio_rms(prepared_audio),
-        peak=audio_peak(prepared_audio),
+        rms=rms,
+        peak=peak,
     )
 
 

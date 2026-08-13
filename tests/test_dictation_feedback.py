@@ -166,6 +166,19 @@ class DictationFeedbackTests(unittest.TestCase):
         args, kwargs = calls[0]
         self.assertEqual(args[:3], (None, 1, DICTATION_LANGUAGE_ENGLISH))
         self.assertFalse(kwargs["complete"])
+        self.assertIn("request_started_at", kwargs)
+
+    def test_request_state_passes_timing_to_apply_state(self):
+        feedback = DictationFeedback()
+        calls = []
+        feedback._apply_state = lambda *args, **kwargs: calls.append((args, kwargs))
+
+        feedback.show_listening()
+
+        self.assertEqual(len(calls), 1)
+        _, kwargs = calls[0]
+        self.assertIn("request_started_at", kwargs)
+        self.assertIsInstance(kwargs["request_started_at"], float)
 
     def test_hud_label_frame_keeps_text_vertically_centered_inside_panel(self):
         frame = hud_label_frame(width=188.0, height=30.0)
@@ -332,7 +345,6 @@ class DictationFeedbackTests(unittest.TestCase):
 
         self.assertIsNotNone(feedback._pulse_timer)
         feedback._hide_hud()
-
 
 if __name__ == "__main__":
     unittest.main()

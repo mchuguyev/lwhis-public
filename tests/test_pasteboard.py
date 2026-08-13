@@ -151,8 +151,10 @@ class PasteboardTests(unittest.TestCase):
         self.assertIn((("pbcopy",), b"new transcript"), events)
         self.assertIn(("sleep", CLIPBOARD_SETTLE_SECONDS), events)
         self.assertNotIn(("sleep", PASTE_COMPLETION_WAIT_SECONDS), events)
+        self.assertIn("[insert] paste shortcut posted", events)
         self.assertIn(("schedule", paste_completion_wait_seconds("new transcript")), events)
         self.assertNotIn(("restore", snapshot), events)
+        self.assertNotIn("[insert] paste shortcut posted; clipboard restored", events)
 
         scheduled[0]()
 

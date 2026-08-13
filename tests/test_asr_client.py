@@ -8,7 +8,12 @@ from urllib import error
 import numpy as np
 
 from asr import TranscribeRequest
-from asr_transport import request_from_payload, result_to_payload
+from asr_transport import (
+    ASR_BINARY_CONTENT_TYPE,
+    request_from_binary_payload,
+    request_from_payload,
+    result_to_payload,
+)
 
 
 class ASRClientTests(unittest.TestCase):
@@ -26,7 +31,7 @@ class ASRClientTests(unittest.TestCase):
         with _fake_server(handle) as endpoint:
             from asr_client import ASRClient
 
-            result = ASRClient(endpoint).transcribe(
+            result = ASRClient(endpoint, transport_mode="json_base64").transcribe(
                 TranscribeRequest(
                     audio=np.array([0.1, 0.2], dtype=np.float32),
                     model_repo="repo",
@@ -38,6 +43,34 @@ class ASRClientTests(unittest.TestCase):
         self.assertEqual(len(seen), 1)
         self.assertEqual(seen[0].model_repo, "repo")
         self.assertEqual(seen[0].sample_rate, 16000)
+        self.assertEqual(result["_transport"]["mode"], "json_base64")
+
+    def test_client_can_use_binary_audio_transport(self):
+        seen = []
+
+        def handle(payload):
+            self.assertEqual(payload["content_type"], ASR_BINARY_CONTENT_TYPE)
+            request = request_from_binary_payload(payload["body"])
+            seen.append(request)
+            return result_to_payload({"text": "hello", "segments": []})
+
+        with _fake_server(handle) as endpoint:
+            from asr_client import ASRClient
+
+            result = ASRClient(endpoint, transport_mode="binary").transcribe(
+                TranscribeRequest(
+                    audio=np.array([0.1, 0.2, -0.3], dtype=np.float32),
+                    model_repo="repo",
+                    sample_rate=16000,
+                )
+            )
+
+        self.assertEqual(result["text"], "hello")
+        self.assertEqual(result["_transport"]["mode"], "binary")
+        np.testing.assert_array_equal(
+            seen[0].audio,
+            np.array([0.1, 0.2, -0.3], dtype=np.float32),
+        )
 
     def test_client_raises_clear_error_on_http_failure(self):
         def handle(payload):
@@ -102,7 +135,12 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length") or 0)
-        payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        body = self.rfile.read(length)
+        content_type = str(self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if content_type == ASR_BINARY_CONTENT_TYPE:
+            payload = {"content_type": content_type, "body": body}
+        else:
+            payload = json.loads(body.decode("utf-8"))
         response = self.callback(payload)
         body = json.dumps(response).encode("utf-8")
         self.send_response(self.status)

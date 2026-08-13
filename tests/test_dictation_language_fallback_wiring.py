@@ -32,6 +32,18 @@ class DictationLanguageFallbackWiringTests(unittest.TestCase):
         self.assertIn('"language_fallback": json_safe(fallback_metadata)', source)
         self.assertIn("language fallback inserted", source)
 
+    def test_transcribe_uses_short_fast_profile_with_quality_fallback(self):
+        source = (ROOT / "dictation_app.py").read_text()
+
+        self.assertIn("transcription_profile = dictation_transcribe_profile(", source)
+        self.assertIn('audio_metrics["audio_duration_seconds"]', source)
+        self.assertIn("profile=transcription_profile", source)
+        self.assertIn("DICTATION_TRANSCRIBE_PROFILE_QUALITY", source)
+        self.assertIn("short fast quality fallback starting", source)
+        self.assertIn("transcription_profile=transcription_profile", source)
+        self.assertIn("processing hud skipped", source)
+        self.assertIn("should_show_done = complete_processing_hud", source)
+
 
 if __name__ == "__main__":
     unittest.main()

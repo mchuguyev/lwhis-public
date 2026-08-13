@@ -4,7 +4,12 @@ from asr import ASR_PRIORITY_HIGH, TranscribeRequest
 from asr_result_filter import ASR_AUDIO_PROFILE_DICTATION, has_sufficient_speech_activity
 from asr_audio_filter import prepare_audio_for_asr, trim_to_speech_activity
 from dictation_language import DICTATION_LANGUAGE_ENGLISH, dictation_asr_language
-from live_decode import LIVE_DECODE_BEAM_3, decode_diagnostics_label, transcribe_decode_kwargs
+from live_decode import (
+    LIVE_DECODE_BEAM_3,
+    LIVE_DECODE_GREEDY,
+    decode_diagnostics_label,
+    transcribe_decode_kwargs,
+)
 
 
 DICTATION_DEFAULT_MODEL_KEY = "turbo"
@@ -16,6 +21,9 @@ DICTATION_MODEL_LABELS = {
 }
 DICTATION_DECODE_MODE = LIVE_DECODE_BEAM_3
 DICTATION_WORD_TIMESTAMPS = True
+DICTATION_TRANSCRIBE_PROFILE_QUALITY = "quality"
+DICTATION_TRANSCRIBE_PROFILE_SHORT_FAST = "short_fast"
+DICTATION_SHORT_FAST_AUDIO_SECONDS = 3.0
 
 
 def normalize_dictation_model_key(value):
@@ -29,14 +37,51 @@ def dictation_model_label(model_key):
     return DICTATION_MODEL_LABELS[normalize_dictation_model_key(model_key)]
 
 
-def dictation_transcribe_options():
+def normalize_dictation_transcribe_profile(value):
+    if value == DICTATION_TRANSCRIBE_PROFILE_SHORT_FAST:
+        return DICTATION_TRANSCRIBE_PROFILE_SHORT_FAST
+    return DICTATION_TRANSCRIBE_PROFILE_QUALITY
+
+
+def dictation_transcribe_profile(audio_duration_seconds=None):
+    try:
+        duration = float(audio_duration_seconds)
+    except (TypeError, ValueError):
+        return DICTATION_TRANSCRIBE_PROFILE_QUALITY
+    if 0.0 <= duration < DICTATION_SHORT_FAST_AUDIO_SECONDS:
+        return DICTATION_TRANSCRIBE_PROFILE_SHORT_FAST
+    return DICTATION_TRANSCRIBE_PROFILE_QUALITY
+
+
+def _resolved_transcribe_profile(profile=None, audio_duration_seconds=None):
+    if profile is not None:
+        return normalize_dictation_transcribe_profile(profile)
+    return dictation_transcribe_profile(audio_duration_seconds)
+
+
+def dictation_transcribe_profile_is_fast(profile):
+    return (
+        normalize_dictation_transcribe_profile(profile)
+        == DICTATION_TRANSCRIBE_PROFILE_SHORT_FAST
+    )
+
+
+def dictation_decode_mode(profile=DICTATION_TRANSCRIBE_PROFILE_QUALITY):
+    if dictation_transcribe_profile_is_fast(profile):
+        return LIVE_DECODE_GREEDY
+    return DICTATION_DECODE_MODE
+
+
+def dictation_transcribe_options(profile=DICTATION_TRANSCRIBE_PROFILE_QUALITY):
+    fast_profile = dictation_transcribe_profile_is_fast(profile)
+    word_timestamps = False if fast_profile else DICTATION_WORD_TIMESTAMPS
     options = {
         "temperature": 0.0,
-        "condition_on_previous_text": True,
+        "condition_on_previous_text": not fast_profile,
         "no_speech_threshold": 0.65,
-        "word_timestamps": DICTATION_WORD_TIMESTAMPS,
+        "word_timestamps": word_timestamps,
     }
-    if DICTATION_WORD_TIMESTAMPS:
+    if word_timestamps:
         options["hallucination_silence_threshold"] = 1.0
     return options
 
@@ -79,16 +124,19 @@ def dictation_transcribe_request(
     initial_prompt=None,
     language_mode=DICTATION_LANGUAGE_ENGLISH,
     language_override=None,
+    profile=None,
+    audio_duration_seconds=None,
 ):
+    resolved_profile = _resolved_transcribe_profile(profile, audio_duration_seconds)
     return TranscribeRequest(
         audio=audio,
         model_repo=model_repo,
         sample_rate=sample_rate,
         language=_request_language(language_mode, language_override),
-        decode_mode=DICTATION_DECODE_MODE,
+        decode_mode=dictation_decode_mode(resolved_profile),
         initial_prompt=initial_prompt,
         priority=ASR_PRIORITY_HIGH,
-        options=dictation_transcribe_options(),
+        options=dictation_transcribe_options(resolved_profile),
     )
 
 
@@ -98,23 +146,32 @@ def dictation_transcribe_kwargs(
     initial_prompt=None,
     language_mode=DICTATION_LANGUAGE_ENGLISH,
     language_override=None,
+    profile=None,
+    audio_duration_seconds=None,
 ):
+    resolved_profile = _resolved_transcribe_profile(profile, audio_duration_seconds)
     kwargs = {
         "language": _request_language(language_mode, language_override),
         "initial_prompt": initial_prompt,
     }
-    kwargs.update(dictation_transcribe_options())
+    kwargs.update(dictation_transcribe_options(resolved_profile))
     kwargs.update(
         transcribe_decode_kwargs(
-            DICTATION_DECODE_MODE,
+            dictation_decode_mode(resolved_profile),
             beam_available=beam_available,
         )
     )
     return kwargs
 
 
-def dictation_decode_label(*, beam_available=True):
+def dictation_decode_label(
+    *,
+    beam_available=True,
+    profile=None,
+    audio_duration_seconds=None,
+):
+    resolved_profile = _resolved_transcribe_profile(profile, audio_duration_seconds)
     return decode_diagnostics_label(
-        DICTATION_DECODE_MODE,
+        dictation_decode_mode(resolved_profile),
         beam_available=beam_available,
     )

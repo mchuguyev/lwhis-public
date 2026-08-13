@@ -34,10 +34,148 @@ class DictationCaptureTests(unittest.TestCase):
     def test_dictation_app_uses_bounded_stream_release(self):
         source = (Path(__file__).resolve().parents[1] / "dictation_app.py").read_text()
 
-        self.assertIn("release_stream_best_effort(", source)
+        self.assertIn("release_stream_async(", source)
+        self.assertIn("def _release_dictation_stream_async", source)
         self.assertIn('_force_stop_dictation_capture("right-command re-press")', source)
         self.assertIn("stream.start()", source)
         self.assertNotIn("with sd.InputStream", source)
+
+    def test_record_thread_schedules_audio_duck_after_stream_start(self):
+        source = (Path(__file__).resolve().parents[1] / "dictation_app.py").read_text()
+        tree = ast.parse(source)
+        record_thread = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "_record_thread"
+        )
+        method_calls = [
+            node.func.attr
+            for node in ast.walk(record_thread)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        ]
+
+        self.assertIn("_begin_audio_duck_async", method_calls)
+        self.assertIn("start", method_calls)
+        self.assertLess(method_calls.index("start"), method_calls.index("_begin_audio_duck_async"))
+
+    def test_record_thread_uses_cached_device_query_for_recording_start(self):
+        source = (Path(__file__).resolve().parents[1] / "dictation_app.py").read_text()
+
+        self.assertIn('_query_devices(prefer_cache=True, reason="record_start")', source)
+        self.assertIn("device query skipped", source)
+
+    def test_hold_threshold_is_shorter_than_short_hold_discard_window(self):
+        source = (Path(__file__).resolve().parents[1] / "dictation_app.py").read_text()
+        tree = ast.parse(source)
+        assignments = {
+            target.id: ast.literal_eval(node.value)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Assign)
+            for target in node.targets
+            if isinstance(target, ast.Name)
+            and target.id in {"HOLD_THRESHOLD", "DICTATION_SHORT_HOLD_CANCEL_SECONDS"}
+        }
+
+        self.assertLess(assignments["HOLD_THRESHOLD"], 0.2)
+        self.assertGreater(
+            assignments["DICTATION_SHORT_HOLD_CANCEL_SECONDS"],
+            assignments["HOLD_THRESHOLD"],
+        )
+        self.assertIn(
+            "transcribe skipped short hold",
+            source,
+        )
+
+    def test_async_duck_skips_default_input_blackhole_lookup(self):
+        source = (Path(__file__).resolve().parents[1] / "dictation_app.py").read_text()
+        tree = ast.parse(source)
+        method = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "_dictation_input_is_blackhole"
+        )
+
+        self.assertIsInstance(method.body[0], ast.If)
+        self.assertIn("_dictation_input_index", ast.unparse(method.body[0].test))
+        self.assertIsInstance(method.body[0].body[0], ast.Return)
+        self.assertEqual(ast.literal_eval(method.body[0].body[0].value), False)
+
+    def test_async_duck_skips_when_audio_mode_is_off(self):
+        source = (Path(__file__).resolve().parents[1] / "dictation_app.py").read_text()
+        tree = ast.parse(source)
+        method = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "_begin_audio_duck_async"
+        )
+        method_source = ast.unparse(method)
+
+        self.assertIn("self._audio_mode == AUDIO_MODE_OFF", method_source)
+        self.assertIn("'audio duck skipped'", method_source)
+        self.assertIn("reason='off'", method_source)
+
+    def test_restore_audio_duck_invalidates_pending_async_duck(self):
+        source = (Path(__file__).resolve().parents[1] / "dictation_app.py").read_text()
+        tree = ast.parse(source)
+        method = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "_restore_audio_duck"
+        )
+        method_source = ast.unparse(method)
+
+        self.assertIn("with self._audio_duck_lock", method_source)
+        self.assertIn("self._audio_duck_generation += 1", method_source)
+        self.assertIn("self._audio_ducker.restore()", method_source)
+
+    def test_record_thread_schedules_release_audio_feedback_off_critical_path(self):
+        source = (Path(__file__).resolve().parents[1] / "dictation_app.py").read_text()
+        tree = ast.parse(source)
+        record_thread = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "_record_thread"
+        )
+        record_source = ast.get_source_segment(source, record_thread)
+
+        self.assertIn("self._finish_capture_audio_feedback_async(", record_source)
+        self.assertIn("play_end_cue=capture_started", record_source)
+        self.assertIn(
+            'self._release_dictation_stream_async(stream, reason="capture finished")',
+            record_source,
+        )
+        self.assertNotIn("play_audio_cue(AUDIO_CUE_DICTATION_END)", record_source)
+        self.assertNotIn("self._restore_audio_duck()", record_source)
+        self.assertLess(
+            record_source.index("self._finish_capture_audio_feedback_async("),
+            record_source.index("self._transcribe("),
+        )
+        self.assertLess(
+            record_source.index("self._release_dictation_stream_async("),
+            record_source.index("self._transcribe("),
+        )
+
+    def test_capture_audio_feedback_restores_volume_before_pop_cue(self):
+        source = (Path(__file__).resolve().parents[1] / "dictation_app.py").read_text()
+        tree = ast.parse(source)
+        method = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "_finish_capture_audio_feedback_async"
+        )
+        method_source = ast.get_source_segment(source, method)
+
+        self.assertIn("self._restore_audio_duck_async(", method_source)
+        self.assertIn("on_restored=play_end_after_restore", method_source)
+        self.assertIn("play_audio_cue_async(AUDIO_CUE_DICTATION_END", method_source)
+
+    def test_capture_start_audio_feedback_uses_async_cue(self):
+        source = (Path(__file__).resolve().parents[1] / "dictation_app.py").read_text()
+        tree = ast.parse(source)
+        record_thread = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "_record_thread"
+        )
+        record_source = ast.get_source_segment(source, record_thread)
+
+        self.assertIn("play_audio_cue_async(AUDIO_CUE_DICTATION_START", record_source)
+        self.assertIn("dictation start cue completed", record_source)
+        self.assertNotIn("play_audio_cue(AUDIO_CUE_DICTATION_START)", record_source)
+        self.assertNotIn("play_audio_cue,", source)
 
     def test_force_stop_does_not_abort_stream_from_hotkey_handler(self):
         source = (Path(__file__).resolve().parents[1] / "dictation_app.py").read_text()

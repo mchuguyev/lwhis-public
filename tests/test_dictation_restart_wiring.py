@@ -152,6 +152,23 @@ class DictationRestartWiringTests(unittest.TestCase):
         self.assertIn("wait_for_clipboard_restore=False", source)
         self.assertNotIn("DICTATION_HUD_HIDE_TO_PASTE_SETTLE_SECONDS", source)
 
+    def test_insert_plays_text_pasted_cue_after_successful_paste(self):
+        source = (ROOT / "dictation_app.py").read_text()
+        tree = ast.parse(source)
+        insert = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "_insert"
+        )
+        insert_source = ast.get_source_segment(source, insert)
+
+        self.assertIn("ok = paste_text(", insert_source)
+        self.assertIn("if ok:", insert_source)
+        self.assertIn("play_audio_cue_async(AUDIO_CUE_TEXT_PASTED", insert_source)
+        self.assertLess(
+            insert_source.index("ok = paste_text("),
+            insert_source.index("play_audio_cue_async(AUDIO_CUE_TEXT_PASTED"),
+        )
+
     def test_restart_releases_lock_before_quitting(self):
         source = (ROOT / "dictation_app.py").read_text()
 

@@ -485,6 +485,8 @@ class DictationFeedback:
             self._generation += 1
             generation = self._generation
 
+        request_started_at = time.perf_counter()
+
         def apply_state():
             self._apply_state(
                 state,
@@ -492,6 +494,7 @@ class DictationFeedback:
                 language_mode,
                 processing_expected_seconds=processing_expected_seconds,
                 complete=complete,
+                request_started_at=request_started_at,
             )
 
         if not wait:
@@ -521,6 +524,7 @@ class DictationFeedback:
         *,
         processing_expected_seconds=None,
         complete=False,
+        request_started_at=None,
     ):
         if not self._generation_is_current(generation):
             return
@@ -534,6 +538,7 @@ class DictationFeedback:
             state,
             language_mode=language_mode,
             processing_expected_seconds=processing_expected_seconds,
+            request_started_at=request_started_at,
         )
 
     def _show_hud(
@@ -542,6 +547,7 @@ class DictationFeedback:
         *,
         language_mode=DICTATION_LANGUAGE_ENGLISH,
         processing_expected_seconds=None,
+        request_started_at=None,
     ):
         try:
             from AppKit import (
@@ -735,6 +741,11 @@ class DictationFeedback:
                 self._timer_label.setHidden_(not timer_visible)
             self._panel.setFrame_display_(NSMakeRect(*frame), True)
             self._panel.orderFrontRegardless()
+            if request_started_at is not None:
+                self._note(
+                    "[dictation] hud shown "
+                    f"state={state} elapsed_ms={(time.perf_counter() - request_started_at) * 1000.0:.1f}"
+                )
             self._start_pulse(state)
         except Exception as exc:
             self._note(f"[dictation] hud feedback unavailable: {exc}")

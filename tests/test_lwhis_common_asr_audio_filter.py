@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -15,6 +16,7 @@ from lwhis_common.asr_audio_filter import (
     trim_repeated_transcript_tail,
     trim_to_speech_activity,
 )
+import lwhis_common.asr_audio_filter as shared_filter
 
 
 def speech_band_audio(active_seconds, *, total_seconds=4.0, sample_rate=16000):
@@ -145,6 +147,25 @@ class ASRAudioFilterTests(unittest.TestCase):
         self.assertTrue(metadata["trimmed"])
         self.assertLess(metadata["duration_seconds"], 12.0)
         self.assertGreaterEqual(metadata["speech_activity_seconds"], 1.0)
+
+    def test_prepare_audio_for_asr_uses_single_speech_activity_pass(self):
+        calls = []
+        original = shared_filter._speech_activity_frame_ranges
+
+        def wrapped(*args, **kwargs):
+            calls.append(1)
+            return original(*args, **kwargs)
+
+        audio = speech_band_audio(2.0, total_seconds=4.0)
+        with patch.object(shared_filter, "_speech_activity_frame_ranges", wrapped):
+            result = prepare_audio_for_asr(
+                audio,
+                sample_rate=16000,
+                profile=ASR_AUDIO_PROFILE_LIVE,
+            )
+
+        self.assertTrue(result.should_transcribe)
+        self.assertEqual(len(calls), 1)
 
     def test_prepare_audio_for_asr_rejects_silence(self):
         result = prepare_audio_for_asr(

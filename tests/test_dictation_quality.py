@@ -6,9 +6,14 @@ from dictation_quality import (
     DICTATION_MODEL_KEY,
     DICTATION_MODEL_CHOICES,
     DICTATION_DECODE_MODE,
+    DICTATION_SHORT_FAST_AUDIO_SECONDS,
+    DICTATION_TRANSCRIBE_PROFILE_QUALITY,
+    DICTATION_TRANSCRIBE_PROFILE_SHORT_FAST,
     dictation_model_label,
+    dictation_decode_mode,
     dictation_transcribe_request,
     dictation_decode_label,
+    dictation_transcribe_profile,
     dictation_transcribe_kwargs,
     normalize_dictation_model_key,
     should_transcribe_dictation_audio,
@@ -16,6 +21,7 @@ from dictation_quality import (
     trim_dictation_audio,
 )
 from dictation_language import DICTATION_LANGUAGE_ENGLISH_RUSSIAN
+from live_decode import LIVE_DECODE_GREEDY
 
 
 class DictationQualityTests(unittest.TestCase):
@@ -30,6 +36,25 @@ class DictationQualityTests(unittest.TestCase):
     def test_invalid_dictation_model_key_falls_back_to_turbo(self):
         self.assertEqual(normalize_dictation_model_key("bogus"), "turbo")
 
+    def test_short_trimmed_audio_selects_fast_profile(self):
+        self.assertEqual(DICTATION_SHORT_FAST_AUDIO_SECONDS, 3.0)
+        self.assertEqual(
+            dictation_transcribe_profile(DICTATION_SHORT_FAST_AUDIO_SECONDS - 0.01),
+            DICTATION_TRANSCRIBE_PROFILE_SHORT_FAST,
+        )
+        self.assertEqual(
+            dictation_transcribe_profile(3.14),
+            DICTATION_TRANSCRIBE_PROFILE_QUALITY,
+        )
+        self.assertEqual(
+            dictation_transcribe_profile(DICTATION_SHORT_FAST_AUDIO_SECONDS),
+            DICTATION_TRANSCRIBE_PROFILE_QUALITY,
+        )
+        self.assertEqual(
+            dictation_transcribe_profile(None),
+            DICTATION_TRANSCRIBE_PROFILE_QUALITY,
+        )
+
     def test_dictation_uses_long_form_context_with_beam_3_when_available(self):
         kwargs = dictation_transcribe_kwargs(beam_available=True)
 
@@ -41,6 +66,29 @@ class DictationQualityTests(unittest.TestCase):
         self.assertTrue(kwargs["word_timestamps"])
         self.assertEqual(kwargs["hallucination_silence_threshold"], 1.0)
         self.assertEqual(dictation_decode_label(beam_available=True), "Beam 3")
+
+    def test_short_fast_profile_uses_greedy_without_word_timestamps(self):
+        kwargs = dictation_transcribe_kwargs(
+            beam_available=True,
+            audio_duration_seconds=2.0,
+        )
+
+        self.assertNotIn("beam_size", kwargs)
+        self.assertEqual(kwargs["temperature"], 0.0)
+        self.assertFalse(kwargs["condition_on_previous_text"])
+        self.assertFalse(kwargs["word_timestamps"])
+        self.assertNotIn("hallucination_silence_threshold", kwargs)
+        self.assertEqual(
+            dictation_decode_mode(DICTATION_TRANSCRIBE_PROFILE_SHORT_FAST),
+            LIVE_DECODE_GREEDY,
+        )
+        self.assertEqual(
+            dictation_decode_label(
+                beam_available=True,
+                audio_duration_seconds=2.0,
+            ),
+            "Greedy",
+        )
 
     def test_dictation_uses_supplied_active_glossary_prompt(self):
         kwargs = dictation_transcribe_kwargs(
@@ -92,6 +140,36 @@ class DictationQualityTests(unittest.TestCase):
         self.assertTrue(request.options["word_timestamps"])
         self.assertEqual(request.options["hallucination_silence_threshold"], 1.0)
         self.assertNotIn("beam_size", request.options)
+
+    def test_dictation_builds_short_fast_asr_request(self):
+        audio = object()
+
+        request = dictation_transcribe_request(
+            audio,
+            model_repo="repo",
+            sample_rate=16000,
+            audio_duration_seconds=2.0,
+        )
+
+        self.assertEqual(request.decode_mode, LIVE_DECODE_GREEDY)
+        self.assertFalse(request.options["condition_on_previous_text"])
+        self.assertFalse(request.options["word_timestamps"])
+        self.assertNotIn("hallucination_silence_threshold", request.options)
+
+    def test_explicit_quality_profile_overrides_short_audio_duration(self):
+        audio = object()
+
+        request = dictation_transcribe_request(
+            audio,
+            model_repo="repo",
+            sample_rate=16000,
+            profile=DICTATION_TRANSCRIBE_PROFILE_QUALITY,
+            audio_duration_seconds=2.0,
+        )
+
+        self.assertEqual(request.decode_mode, DICTATION_DECODE_MODE)
+        self.assertTrue(request.options["condition_on_previous_text"])
+        self.assertTrue(request.options["word_timestamps"])
 
     def test_dictation_builds_mixed_language_asr_request(self):
         audio = object()

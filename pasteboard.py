@@ -307,6 +307,7 @@ def paste_text(
             restore_clipboard(original_clipboard)
             note("[insert] paste shortcut could not be posted; clipboard restored")
             return False
+        note("[insert] paste shortcut posted")
         restore_delay = paste_completion_wait_seconds(text)
         if wait_for_clipboard_restore:
             sleep(restore_delay)

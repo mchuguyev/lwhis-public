@@ -14,7 +14,12 @@ configure_asr_tracker_executable()
 
 import asr
 from asr_scheduler import ASRRequestScheduler
-from asr_transport import request_from_payload, result_to_payload
+from asr_transport import (
+    ASR_BINARY_CONTENT_TYPE,
+    request_from_binary_payload,
+    request_from_payload,
+    result_to_payload,
+)
 
 
 DEFAULT_ASR_HOST = "127.0.0.1"
@@ -33,6 +38,13 @@ def _model_cache_idle_unload_seconds():
         return max(0.0, float(value))
     except (TypeError, ValueError):
         return DEFAULT_MODEL_CACHE_IDLE_UNLOAD_SECONDS
+
+
+def _clear_mlx_cache_after_request_enabled():
+    value = os.environ.get("LWHIS_ASR_CLEAR_MLX_CACHE_AFTER_REQUEST")
+    if value is None:
+        return False
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _clear_mlx_cache():
@@ -120,7 +132,8 @@ def _transcribe_with_cache_cleanup(request, *, backend=None):
     try:
         return asr.transcribe_in_process(request, backend=backend)
     finally:
-        _clear_mlx_cache()
+        if _clear_mlx_cache_after_request_enabled():
+            _clear_mlx_cache()
         if backend is None:
             _schedule_model_cache_idle_unload()
 
@@ -151,13 +164,33 @@ def create_asr_http_server(
                 self._send_json({"error": "not found"}, status=404)
                 return
             try:
+                request_started = time.perf_counter()
                 length = int(self.headers.get("Content-Length") or 0)
-                payload = json.loads(self.rfile.read(length).decode("utf-8"))
-                request = request_from_payload(payload)
-                result = scheduler.submit(
+                raw_body = self.rfile.read(length)
+                parse_started = time.perf_counter()
+                content_type = str(self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                if content_type == ASR_BINARY_CONTENT_TYPE:
+                    request = request_from_binary_payload(raw_body)
+                    transport_mode = "binary"
+                else:
+                    payload = json.loads(raw_body.decode("utf-8"))
+                    request = request_from_payload(payload)
+                    transport_mode = "json_base64"
+                parse_seconds = time.perf_counter() - parse_started
+                result, scheduler_timing = scheduler.submit_with_timing(
                     request.priority,
                     lambda: _transcribe_with_cache_cleanup(request, backend=backend),
                 )
+                if isinstance(result, dict):
+                    result.setdefault("_server_timing", {})
+                    result["_server_timing"].update({
+                        "transport_mode": transport_mode,
+                        "request_parse_seconds": parse_seconds,
+                        "request_bytes": len(raw_body),
+                        "queue_wait_seconds": scheduler_timing["queue_wait_seconds"],
+                        "processing_seconds": scheduler_timing["processing_seconds"],
+                        "server_elapsed_seconds": time.perf_counter() - request_started,
+                    })
                 self._send_json(result_to_payload(result))
             except Exception as exc:
                 self._send_json({"error": str(exc)}, status=500)
