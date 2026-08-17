@@ -24,7 +24,7 @@ from asr_transport import (
 
 DEFAULT_ASR_HOST = "127.0.0.1"
 DEFAULT_ASR_PORT = 17654
-DEFAULT_MODEL_CACHE_IDLE_UNLOAD_SECONDS = 30 * 60.0
+DEFAULT_MODEL_CACHE_IDLE_UNLOAD_SECONDS = 10 * 60.0
 _MODEL_CACHE_LOCK = threading.Lock()
 _MODEL_CACHE_LAST_USED_AT = None
 _MODEL_CACHE_IDLE_TIMER = None
@@ -66,17 +66,60 @@ def _clear_mlx_cache():
             pass
 
 
-def _clear_backend_model_cache():
-    try:
-        import whisper_backend
-    except Exception:
-        _clear_mlx_cache()
-        return False
-    try:
-        cleared = bool(whisper_backend.clear_model_cache())
-    except Exception:
-        cleared = False
+def _backend_loaded_model_repo(*, backend=None):
+    active_backend = backend
+    if active_backend is None:
+        try:
+            import whisper_backend
+        except Exception:
+            return None
+        active_backend = whisper_backend
+    loaded = getattr(active_backend, "loaded_model_repo", None)
+    if callable(loaded):
+        try:
+            return loaded()
+        except Exception:
+            return None
+    return None
+
+
+def _clear_backend_model_cache(*, backend=None):
+    active_backend = backend
+    if active_backend is None:
+        try:
+            import whisper_backend
+        except Exception:
+            _clear_mlx_cache()
+            return False
+        active_backend = whisper_backend
+    clear_model = getattr(active_backend, "clear_model_cache", None)
+    cleared = False
+    if callable(clear_model):
+        try:
+            cleared = bool(clear_model())
+        except Exception:
+            cleared = False
     _clear_mlx_cache()
+    return cleared
+
+
+def _clear_stale_model_cache_before_request(request, *, backend=None):
+    loaded_model_repo = _backend_loaded_model_repo(backend=backend)
+    if not loaded_model_repo or loaded_model_repo == request.model_repo:
+        return False
+    return _clear_backend_model_cache(backend=backend)
+
+
+def _unload_model_cache(*, backend=None):
+    try:
+        cleared = _clear_backend_model_cache(backend=backend)
+    finally:
+        with _MODEL_CACHE_LOCK:
+            global _MODEL_CACHE_IDLE_TIMER, _MODEL_CACHE_LAST_USED_AT
+            if _MODEL_CACHE_IDLE_TIMER is not None:
+                _MODEL_CACHE_IDLE_TIMER.cancel()
+                _MODEL_CACHE_IDLE_TIMER = None
+            _MODEL_CACHE_LAST_USED_AT = None
     return cleared
 
 
@@ -130,6 +173,7 @@ def _schedule_model_cache_idle_unload(*, now=None):
 
 def _transcribe_with_cache_cleanup(request, *, backend=None):
     try:
+        _clear_stale_model_cache_before_request(request, backend=backend)
         return asr.transcribe_in_process(request, backend=backend)
     finally:
         if _clear_mlx_cache_after_request_enabled():
@@ -160,6 +204,21 @@ def create_asr_http_server(
                 return
 
         def do_POST(self):
+            if self.path == "/v1/unload":
+                try:
+                    cleared, scheduler_timing = scheduler.submit_with_timing(
+                        asr.ASR_PRIORITY_HIGH,
+                        lambda: _unload_model_cache(backend=backend),
+                    )
+                    self._send_json({
+                        "status": "ok",
+                        "cleared": bool(cleared),
+                        "loaded_model_repo": _backend_model_state(backend=backend)["loaded_model_repo"],
+                        "_server_timing": scheduler_timing,
+                    })
+                except Exception as exc:
+                    self._send_json({"error": str(exc)}, status=500)
+                return
             if self.path != "/v1/transcribe":
                 self._send_json({"error": "not found"}, status=404)
                 return

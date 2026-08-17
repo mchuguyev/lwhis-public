@@ -14,6 +14,7 @@ class FakeBackend:
     def __init__(self):
         self.calls = []
         self.loaded_repo = "repo-loaded"
+        self.cleared = False
 
     def beam_search_available(self):
         return True
@@ -21,8 +22,14 @@ class FakeBackend:
     def loaded_model_repo(self):
         return self.loaded_repo
 
+    def clear_model_cache(self):
+        self.cleared = True
+        self.loaded_repo = None
+        return True
+
     def transcribe(self, *args, **kwargs):
         self.calls.append((args, kwargs))
+        self.loaded_repo = kwargs.get("path_or_hf_repo")
         return {
             "text": "hello",
             "segments": [{"start": 0.0, "end": 1.0, "text": "hello"}],
@@ -97,6 +104,7 @@ class ASRServerTests(unittest.TestCase):
         from asr_server import create_asr_http_server
 
         backend = FakeBackend()
+        backend.loaded_repo = "repo"
         with patch.dict("os.environ", {}, clear=True), \
                 patch("asr_server._clear_mlx_cache") as clear_cache:
             with _running_server(create_asr_http_server(backend=backend)) as endpoint:
@@ -114,6 +122,7 @@ class ASRServerTests(unittest.TestCase):
         from asr_server import create_asr_http_server
 
         backend = FakeBackend()
+        backend.loaded_repo = "repo"
         with patch.dict("os.environ", {"LWHIS_ASR_CLEAR_MLX_CACHE_AFTER_REQUEST": "1"}, clear=True), \
                 patch("asr_server._clear_mlx_cache") as clear_cache:
             with _running_server(create_asr_http_server(backend=backend)) as endpoint:
@@ -127,11 +136,42 @@ class ASRServerTests(unittest.TestCase):
         self.assertEqual(result["text"], "hello")
         clear_cache.assert_called_once()
 
-    def test_default_model_cache_idle_unload_is_thirty_minutes(self):
+    def test_default_model_cache_idle_unload_is_ten_minutes(self):
         import asr_server
 
         with patch.dict("os.environ", {}, clear=True):
-            self.assertEqual(asr_server._model_cache_idle_unload_seconds(), 30 * 60.0)
+            self.assertEqual(asr_server._model_cache_idle_unload_seconds(), 10 * 60.0)
+
+    def test_transcribe_endpoint_clears_stale_backend_model_before_model_switch(self):
+        from asr_server import create_asr_http_server
+
+        backend = FakeBackend()
+        backend.loaded_repo = "old-repo"
+        with _running_server(create_asr_http_server(backend=backend)) as endpoint:
+            result = ASRClient(endpoint).transcribe(
+                TranscribeRequest(
+                    audio=np.array([0.1, 0.2], dtype=np.float32),
+                    model_repo="new-repo",
+                )
+            )
+
+        self.assertEqual(result["text"], "hello")
+        self.assertTrue(backend.cleared)
+        self.assertEqual(backend.loaded_repo, "new-repo")
+
+    def test_unload_endpoint_clears_backend_model(self):
+        from asr_server import create_asr_http_server
+
+        backend = FakeBackend()
+        with _running_server(create_asr_http_server(backend=backend)) as endpoint:
+            request_obj = request.Request(f"{endpoint}/v1/unload", method="POST")
+            with request.urlopen(request_obj, timeout=1) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+
+        self.assertEqual(payload["status"], "ok")
+        self.assertTrue(payload["cleared"])
+        self.assertIsNone(payload["loaded_model_repo"])
+        self.assertTrue(backend.cleared)
 
     def test_idle_model_cache_clear_waits_until_idle_threshold(self):
         import asr_server
