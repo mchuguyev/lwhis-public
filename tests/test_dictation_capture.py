@@ -9,6 +9,7 @@ from dictation_capture import (
     append_chunk_after_capture_ready,
     abort_stream_best_effort,
     close_stream_best_effort,
+    should_abort_capture_startup,
 )
 
 
@@ -39,6 +40,66 @@ class DictationCaptureTests(unittest.TestCase):
         self.assertIn('_force_stop_dictation_capture("right-command re-press")', source)
         self.assertIn("stream.start()", source)
         self.assertNotIn("with sd.InputStream", source)
+
+    def test_capture_startup_abort_predicate_only_matches_not_ready_capture(self):
+        self.assertTrue(should_abort_capture_startup(
+            recording=True,
+            capture_ready=False,
+            pending_state="idle",
+            thread_active=False,
+        ))
+        self.assertTrue(should_abort_capture_startup(
+            recording=False,
+            capture_ready=False,
+            pending_state="recording",
+            thread_active=False,
+        ))
+        self.assertTrue(should_abort_capture_startup(
+            recording=False,
+            capture_ready=False,
+            pending_state="idle",
+            thread_active=True,
+        ))
+        self.assertFalse(should_abort_capture_startup(
+            recording=True,
+            capture_ready=True,
+            pending_state="recording",
+            thread_active=True,
+        ))
+        self.assertFalse(should_abort_capture_startup(
+            recording=False,
+            capture_ready=False,
+            pending_state="idle",
+            thread_active=False,
+        ))
+
+    def test_dictation_app_uses_startup_watchdog_and_generation_fence(self):
+        source = (Path(__file__).resolve().parents[1] / "dictation_app.py").read_text()
+
+        self.assertIn("DICTATION_CAPTURE_STARTUP_TIMEOUT_SECONDS = 4.0", source)
+        self.assertIn("_start_dictation_capture_startup_watchdog(generation, startup_started_at)", source)
+        self.assertIn("self._abort_dictation_capture_startup_if_pending", source)
+        self.assertIn("should_abort_capture_startup(", source)
+        self.assertIn("self._dictation_capture_generation += 1", source)
+        self.assertIn("args=(generation,)", source)
+        self.assertIn("self._dictation_capture_ready = True", source)
+        self.assertIn("_cancel_dictation_capture_startup_watchdog(generation)", source)
+        self.assertIn("_restore_audio_duck_async(startup_started_at=startup_started_at)", source)
+        self.assertIn("stale capture finished", source)
+        self.assertIn("frames = []", source)
+        self.assertIn("self._frames = frames", source)
+
+    def test_hotkey_release_force_stops_pending_capture_state(self):
+        source = (Path(__file__).resolve().parents[1] / "dictation_app.py").read_text()
+        tree = ast.parse(source)
+        setup = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "_setup_key_monitor"
+        )
+        setup_source = ast.get_source_segment(source, setup)
+
+        self.assertIn('self._pending_state == "recording"', setup_source)
+        self.assertIn('_force_stop_dictation_capture("right-command release")', setup_source)
 
     def test_record_thread_schedules_audio_duck_after_stream_start(self):
         source = (Path(__file__).resolve().parents[1] / "dictation_app.py").read_text()

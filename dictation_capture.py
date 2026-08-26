@@ -107,6 +107,20 @@ def release_stream_async(
     return thread
 
 
+def should_abort_capture_startup(
+    *,
+    recording,
+    capture_ready,
+    pending_state,
+    thread_active,
+):
+    return not bool(capture_ready) and (
+        bool(recording)
+        or pending_state == "recording"
+        or bool(thread_active)
+    )
+
+
 def _enough_input_available(stream, block_size):
     if not hasattr(stream, "read_available"):
         return True

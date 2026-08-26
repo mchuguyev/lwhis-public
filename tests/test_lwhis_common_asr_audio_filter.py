@@ -221,6 +221,56 @@ class ASRAudioFilterTests(unittest.TestCase):
             )
         )
 
+    def test_should_reject_segment_that_runs_far_beyond_chunk_audio(self):
+        audio = speech_band_audio(3.0, total_seconds=3.0)
+
+        self.assertFalse(
+            should_keep_result(
+                {
+                    "text": "www.patreon.com Thank you.",
+                    "segments": [{
+                        "start": 0.0,
+                        "end": 29.98,
+                        "text": "www.patreon.com Thank you.",
+                        "no_speech_prob": 0.0,
+                    }],
+                },
+                audio=audio,
+                profile=ASR_AUDIO_PROFILE_LIVE,
+            )
+        )
+
+    def test_should_reject_high_compression_loop_even_with_active_audio(self):
+        audio = speech_band_audio(3.0, total_seconds=3.0)
+
+        self.assertFalse(
+            should_keep_result(
+                {
+                    "text": "Alpha, BetaTool, GammaTerm, BetaTool, GammaTerm, BetaTool, GammaTerm.",
+                    "segments": [{
+                        "start": 0.0,
+                        "end": 3.0,
+                        "text": "Alpha, BetaTool, GammaTerm, BetaTool, GammaTerm, BetaTool, GammaTerm.",
+                        "compression_ratio": 4.35,
+                        "no_speech_prob": 0.0,
+                    }],
+                },
+                audio=audio,
+                profile=ASR_AUDIO_PROFILE_LIVE,
+            )
+        )
+
+    def test_should_keep_short_repetition_for_downstream_dedupe(self):
+        audio = speech_band_audio(1.0, total_seconds=1.0)
+
+        self.assertTrue(
+            should_keep_result(
+                {"text": "Thank you. Thank you. Thank you."},
+                audio=audio,
+                profile=ASR_AUDIO_PROFILE_LIVE,
+            )
+        )
+
     def test_trim_repeated_transcript_tail_removes_sentence_loop(self):
         result = trim_repeated_transcript_tail(
             "Keep this sentence. To be continued... To be continued... To be continued..."

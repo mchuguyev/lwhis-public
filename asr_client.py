@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import os
 import time
-from urllib import error, request
+from http import client as http_client
+from urllib import error, parse, request
 
 from asr_transport import (
     ASR_BINARY_CONTENT_TYPE,
@@ -39,6 +40,20 @@ class ASRClient:
         self.transport_mode = normalize_asr_transport_mode(
             transport_mode or os.environ.get("LWHIS_ASR_TRANSPORT")
         )
+        parsed = parse.urlsplit(self.endpoint)
+        self._scheme = (parsed.scheme or "http").lower()
+        self._netloc = parsed.netloc
+        self._base_path = parsed.path.rstrip("/")
+        self._connection = None
+
+    def close(self):
+        connection = self._connection
+        self._connection = None
+        if connection is not None:
+            try:
+                connection.close()
+            except Exception:
+                pass
 
     def transcribe(self, transcribe_request):
         encode_started = time.perf_counter()
@@ -49,21 +64,15 @@ class ASRClient:
             payload = json.dumps(request_to_payload(transcribe_request)).encode("utf-8")
             content_type = ASR_JSON_CONTENT_TYPE
         encode_seconds = time.perf_counter() - encode_started
-        http_request = request.Request(
-            f"{self.endpoint}/v1/transcribe",
-            data=payload,
-            headers={"Content-Type": content_type},
-            method="POST",
-        )
         request_started = time.perf_counter()
         try:
-            with request.urlopen(http_request, timeout=self.timeout) as response:
-                status = int(getattr(response, "status", 200))
-                body_bytes = response.read()
-        except error.HTTPError as exc:
-            exc.close()
-            raise ASRClientError(f"ASR server HTTP {exc.code}") from exc
-        except OSError as exc:
+            status, body_bytes = self._post_bytes(
+                "/v1/transcribe",
+                payload,
+                {"Content-Type": content_type},
+            )
+        except (OSError, http_client.HTTPException) as exc:
+            self.close()
             raise ASRClientError(f"ASR server unavailable: {exc}") from exc
         request_seconds = time.perf_counter() - request_started
 
@@ -86,6 +95,49 @@ class ASRClient:
                 "response_bytes": len(body_bytes),
             })
         return result
+
+    def _request_path(self, path):
+        if not self._base_path:
+            return path
+        return f"{self._base_path}{path}"
+
+    def _new_connection(self):
+        if not self._netloc:
+            raise OSError(f"invalid ASR endpoint: {self.endpoint}")
+        if self._scheme == "https":
+            return http_client.HTTPSConnection(self._netloc, timeout=self.timeout)
+        if self._scheme != "http":
+            raise OSError(f"unsupported ASR endpoint scheme: {self._scheme}")
+        return http_client.HTTPConnection(self._netloc, timeout=self.timeout)
+
+    def _post_bytes(self, path, payload, headers):
+        last_error = None
+        for attempt in range(2):
+            connection = self._connection
+            if connection is None:
+                connection = self._new_connection()
+                self._connection = connection
+            try:
+                connection.request(
+                    "POST",
+                    self._request_path(path),
+                    body=payload,
+                    headers=headers,
+                )
+                response = connection.getresponse()
+                try:
+                    status = int(response.status)
+                    body_bytes = response.read()
+                finally:
+                    if getattr(response, "will_close", False):
+                        self.close()
+                return status, body_bytes
+            except (OSError, http_client.HTTPException) as exc:
+                last_error = exc
+                self.close()
+                if attempt:
+                    break
+        raise last_error or OSError("ASR request failed")
 
     def model_state(self):
         try:

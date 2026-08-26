@@ -86,12 +86,56 @@ class ASRClientTests(unittest.TestCase):
 
         self.assertIn("HTTP 500", str(raised.exception))
 
-    def test_client_closes_http_error_response(self):
+    def test_client_retries_transcribe_after_dropped_connection(self):
+        from asr_client import ASRClient
+
+        created = []
+
+        class FakeResponse:
+            status = 200
+            will_close = False
+
+            def read(self):
+                return json.dumps(result_to_payload({
+                    "text": "hello",
+                    "segments": [{"start": 0.0, "end": 1.0, "text": "hello"}],
+                })).encode("utf-8")
+
+        class FakeConnection:
+            def __init__(self, fail_request):
+                self.fail_request = fail_request
+                self.closed = False
+
+            def request(self, *args, **kwargs):
+                if self.fail_request:
+                    raise OSError("dropped")
+
+            def getresponse(self):
+                return FakeResponse()
+
+            def close(self):
+                self.closed = True
+
+        def make_connection(*args, **kwargs):
+            connection = FakeConnection(fail_request=len(created) == 0)
+            created.append(connection)
+            return connection
+
+        with patch("asr_client.http_client.HTTPConnection", side_effect=make_connection):
+            result = ASRClient("http://127.0.0.1:1").transcribe(
+                TranscribeRequest(audio="/tmp/audio.wav", model_repo="repo")
+            )
+
+        self.assertEqual(result["text"], "hello")
+        self.assertEqual(len(created), 2)
+        self.assertTrue(created[0].closed)
+
+    def test_client_closes_model_state_http_error_response(self):
         from asr_client import ASRClient, ASRClientError
 
         body = _CloseTrackingBody()
         http_error = error.HTTPError(
-            "http://127.0.0.1:1/v1/transcribe",
+            "http://127.0.0.1:1/v1/model-state",
             500,
             "server error",
             {},
@@ -100,9 +144,7 @@ class ASRClientTests(unittest.TestCase):
 
         with patch("asr_client.request.urlopen", side_effect=http_error):
             with self.assertRaises(ASRClientError) as raised:
-                ASRClient("http://127.0.0.1:1").transcribe(
-                    TranscribeRequest(audio="/tmp/audio.wav", model_repo="repo")
-                )
+                ASRClient("http://127.0.0.1:1").model_state()
 
         self.assertIn("HTTP 500", str(raised.exception))
         self.assertTrue(body.closed_by_client)

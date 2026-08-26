@@ -7,16 +7,19 @@ from dictation_quality import (
     DICTATION_MODEL_CHOICES,
     DICTATION_DECODE_MODE,
     DICTATION_SHORT_FAST_AUDIO_SECONDS,
+    DICTATION_SHORT_FAST_QUALITY_FALLBACK_MIN_AUDIO_SECONDS,
     DICTATION_TRANSCRIBE_PROFILE_QUALITY,
     DICTATION_TRANSCRIBE_PROFILE_SHORT_FAST,
     dictation_model_label,
     dictation_decode_mode,
     dictation_transcribe_request,
+    dictation_result_keep_decision,
     dictation_decode_label,
     dictation_transcribe_profile,
     dictation_transcribe_kwargs,
     normalize_dictation_model_key,
     should_transcribe_dictation_audio,
+    should_run_short_fast_quality_fallback,
     prepare_dictation_audio_for_asr,
     trim_dictation_audio,
 )
@@ -89,6 +92,86 @@ class DictationQualityTests(unittest.TestCase):
             ),
             "Greedy",
         )
+
+    def test_short_fast_quality_fallback_skips_subsecond_audio(self):
+        self.assertEqual(DICTATION_SHORT_FAST_QUALITY_FALLBACK_MIN_AUDIO_SECONDS, 1.0)
+        self.assertFalse(
+            should_run_short_fast_quality_fallback(
+                DICTATION_TRANSCRIBE_PROFILE_SHORT_FAST,
+                DICTATION_SHORT_FAST_QUALITY_FALLBACK_MIN_AUDIO_SECONDS - 0.01,
+            )
+        )
+
+    def test_short_fast_quality_fallback_allows_longer_short_audio(self):
+        self.assertTrue(
+            should_run_short_fast_quality_fallback(
+                DICTATION_TRANSCRIBE_PROFILE_SHORT_FAST,
+                DICTATION_SHORT_FAST_QUALITY_FALLBACK_MIN_AUDIO_SECONDS,
+            )
+        )
+
+    def test_short_fast_quality_fallback_is_only_for_short_fast_profile(self):
+        self.assertFalse(
+            should_run_short_fast_quality_fallback(
+                DICTATION_TRANSCRIBE_PROFILE_QUALITY,
+                2.0,
+            )
+        )
+
+    def test_dictation_result_keep_decision_salvages_trimmed_repeated_tail(self):
+        sample_rate = 16000
+        t = np.arange(sample_rate * 3, dtype=np.float32) / float(sample_rate)
+        audio = np.sin(2.0 * np.pi * 440.0 * t).astype(np.float32) * 0.04
+        result = {
+            "text": "Keep this useful dictation. Loop tail. Loop tail. Loop tail.",
+            "language": "en",
+            "segments": [{
+                "text": "Keep this useful dictation. Loop tail. Loop tail. Loop tail.",
+                "start": 0.0,
+                "end": 3.0,
+                "compression_ratio": 4.2,
+                "no_speech_prob": 0.0,
+            }],
+        }
+
+        decision = dictation_result_keep_decision(
+            result,
+            text="Keep this useful dictation.",
+            audio=audio,
+            sample_rate=sample_rate,
+            allowed_languages={"en"},
+            transcript_cleanup={"trimmed": True},
+        )
+
+        self.assertTrue(decision.keep)
+        self.assertEqual(decision.salvage_reason, "trimmed_repeated_tail")
+
+    def test_dictation_result_keep_decision_drops_untrimmed_bad_segments(self):
+        sample_rate = 16000
+        t = np.arange(sample_rate * 3, dtype=np.float32) / float(sample_rate)
+        audio = np.sin(2.0 * np.pi * 440.0 * t).astype(np.float32) * 0.04
+        result = {
+            "text": "Keep this useful dictation.",
+            "language": "en",
+            "segments": [{
+                "text": "Keep this useful dictation.",
+                "start": 0.0,
+                "end": 3.0,
+                "compression_ratio": 4.2,
+                "no_speech_prob": 0.0,
+            }],
+        }
+
+        decision = dictation_result_keep_decision(
+            result,
+            text="Keep this useful dictation.",
+            audio=audio,
+            sample_rate=sample_rate,
+            allowed_languages={"en"},
+            transcript_cleanup={"trimmed": False},
+        )
+
+        self.assertFalse(decision.keep)
 
     def test_dictation_uses_supplied_active_glossary_prompt(self):
         kwargs = dictation_transcribe_kwargs(

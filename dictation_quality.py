@@ -1,7 +1,13 @@
 """Single source of truth for ordinary dictation transcription quality."""
 
+from dataclasses import dataclass
+
 from asr import ASR_PRIORITY_HIGH, TranscribeRequest
-from asr_result_filter import ASR_AUDIO_PROFILE_DICTATION, has_sufficient_speech_activity
+from asr_result_filter import (
+    ASR_AUDIO_PROFILE_DICTATION,
+    has_sufficient_speech_activity,
+    should_keep_result as should_keep_asr_result,
+)
 from asr_audio_filter import prepare_audio_for_asr, trim_to_speech_activity
 from dictation_language import DICTATION_LANGUAGE_ENGLISH, dictation_asr_language
 from live_decode import (
@@ -24,6 +30,13 @@ DICTATION_WORD_TIMESTAMPS = True
 DICTATION_TRANSCRIBE_PROFILE_QUALITY = "quality"
 DICTATION_TRANSCRIBE_PROFILE_SHORT_FAST = "short_fast"
 DICTATION_SHORT_FAST_AUDIO_SECONDS = 3.0
+DICTATION_SHORT_FAST_QUALITY_FALLBACK_MIN_AUDIO_SECONDS = 1.0
+
+
+@dataclass(frozen=True)
+class DictationResultKeepDecision:
+    keep: bool
+    salvage_reason: str = ""
 
 
 def normalize_dictation_model_key(value):
@@ -64,6 +77,55 @@ def dictation_transcribe_profile_is_fast(profile):
         normalize_dictation_transcribe_profile(profile)
         == DICTATION_TRANSCRIBE_PROFILE_SHORT_FAST
     )
+
+
+def should_run_short_fast_quality_fallback(profile, audio_duration_seconds):
+    if not dictation_transcribe_profile_is_fast(profile):
+        return False
+    try:
+        duration = float(audio_duration_seconds)
+    except (TypeError, ValueError):
+        return False
+    return duration >= DICTATION_SHORT_FAST_QUALITY_FALLBACK_MIN_AUDIO_SECONDS
+
+
+def dictation_result_keep_decision(
+    result,
+    *,
+    text=None,
+    audio=None,
+    sample_rate=16000,
+    allowed_languages=None,
+    transcript_cleanup=None,
+):
+    if should_keep_asr_result(
+        result,
+        text=text,
+        audio=audio,
+        sample_rate=sample_rate,
+        allowed_languages=allowed_languages,
+        profile=ASR_AUDIO_PROFILE_DICTATION,
+    ):
+        return DictationResultKeepDecision(True)
+
+    clean = (text if text is not None else (result or {}).get("text", "")).strip()
+    if not clean or not (transcript_cleanup or {}).get("trimmed"):
+        return DictationResultKeepDecision(False)
+
+    sanitized_result = dict(result or {})
+    sanitized_result["text"] = clean
+    sanitized_result["segments"] = []
+    if should_keep_asr_result(
+        sanitized_result,
+        text=clean,
+        audio=audio,
+        sample_rate=sample_rate,
+        allowed_languages=allowed_languages,
+        profile=ASR_AUDIO_PROFILE_DICTATION,
+    ):
+        return DictationResultKeepDecision(True, salvage_reason="trimmed_repeated_tail")
+
+    return DictationResultKeepDecision(False)
 
 
 def dictation_decode_mode(profile=DICTATION_TRANSCRIBE_PROFILE_QUALITY):

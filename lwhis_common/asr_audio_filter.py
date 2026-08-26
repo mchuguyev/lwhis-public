@@ -23,6 +23,8 @@ __all__ = (
     "MIN_SHORT_CHUNK_SPEECH_ACTIVITY_SECONDS",
     "MIN_SPEECH_ACTIVITY_RATIO",
     "MIN_SPEECH_ACTIVITY_SECONDS",
+    "MAX_ASR_COMPRESSION_RATIO",
+    "MAX_ASR_SEGMENT_END_OVERRUN_SECONDS",
     "NO_SPEECH_REJECT_THRESHOLD",
     "REPEATED_TRANSCRIPT_TAIL_MAX_UNIT_WORDS",
     "REPEATED_TRANSCRIPT_TAIL_MIN_REPEATS",
@@ -79,6 +81,8 @@ MIN_SPEECH_ACTIVITY_SECONDS = 0.5
 MIN_SHORT_CHUNK_SPEECH_ACTIVITY_SECONDS = 0.25
 MIN_SPEECH_ACTIVITY_RATIO = 0.18
 NO_SPEECH_REJECT_THRESHOLD = 0.75
+MAX_ASR_COMPRESSION_RATIO = 3.0
+MAX_ASR_SEGMENT_END_OVERRUN_SECONDS = 1.0
 REPEATED_TRANSCRIPT_TAIL_MIN_REPEATS = 3
 REPEATED_TRANSCRIPT_TAIL_MAX_UNIT_WORDS = 8
 REPEATED_TRANSCRIPT_TAIL_MIN_UNIT_CHARS = 8
@@ -831,6 +835,50 @@ def _safe_float(value):
         return None
 
 
+def _audio_duration_seconds(audio, sample_rate):
+    if audio is None:
+        return None
+    try:
+        samples = len(np.asarray(audio, dtype=np.float32).reshape(-1))
+        rate = float(sample_rate or 0)
+    except (TypeError, ValueError):
+        return None
+    if samples <= 0 or rate <= 0:
+        return 0.0
+    return samples / rate
+
+
+def _segment_exceeds_audio_duration(segment, audio_duration_seconds):
+    if audio_duration_seconds is None:
+        return False
+    end = _safe_float((segment or {}).get("end"))
+    if end is None:
+        return False
+    return end > float(audio_duration_seconds) + MAX_ASR_SEGMENT_END_OVERRUN_SECONDS
+
+
+def _has_pathological_compression(segments):
+    for segment in segments:
+        compression_ratio = _safe_float((segment or {}).get("compression_ratio"))
+        if compression_ratio is not None and compression_ratio >= MAX_ASR_COMPRESSION_RATIO:
+            return True
+    return False
+
+
+def _has_pathological_repeated_tail(text):
+    trim = trim_repeated_transcript_tail(text)
+    if not trim.trimmed:
+        return False
+    original_words = transcript_word_count(text)
+    kept_words = transcript_word_count(trim.text)
+    removed_words = max(0, original_words - kept_words)
+    return (
+        int(getattr(trim, "repeat_count", 0) or 0) >= REPEATED_TRANSCRIPT_TAIL_MIN_REPEATS
+        and original_words >= 10
+        and removed_words >= max(8, original_words // 2)
+    )
+
+
 def _result_language_code(result):
     value = str((result or {}).get("language") or "").strip().lower()
     if not value:
@@ -859,6 +907,20 @@ def should_keep_result(
         language = _result_language_code(result)
         if language and language not in allowed_languages:
             return False
+    segments = result.get("segments") or []
+    text_segments = [
+        segment
+        for segment in segments
+        if str(segment.get("text", "")).strip()
+    ]
+    if text_segments:
+        if _has_pathological_compression(text_segments):
+            return False
+        audio_duration = _audio_duration_seconds(audio, sample_rate)
+        if any(_segment_exceeds_audio_duration(segment, audio_duration) for segment in text_segments):
+            return False
+    if _has_pathological_repeated_tail(clean):
+        return False
     if audio is not None:
         if not speech_activity_supports_transcript_text(
             clean,
@@ -867,12 +929,6 @@ def should_keep_result(
             profile=profile,
         ):
             return False
-    segments = result.get("segments") or []
-    text_segments = [
-        segment
-        for segment in segments
-        if str(segment.get("text", "")).strip()
-    ]
     if not text_segments:
         if audio is not None and is_low_confidence_audio(audio):
             return False
