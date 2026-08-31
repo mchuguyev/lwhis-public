@@ -12,7 +12,6 @@ from pathlib import Path
 
 import numpy as np
 import rumps
-import sounddevice as sd
 
 import asr
 import whisper_backend
@@ -43,10 +42,12 @@ from audio_feedback import (
     preload_audio_cues,
     play_audio_cue_async,
 )
-from dictation_capture import (
-    append_chunk_after_capture_ready,
-    release_stream_async,
-    should_abort_capture_startup,
+from dictation_capture import should_abort_capture_startup
+from dictation_capture_process import (
+    DictationCaptureWorkerProcess,
+    decode_audio_chunk_event,
+    dictation_capture_worker_command,
+    query_devices_with_worker,
 )
 from dictation_debug import (
     DICTATION_DEBUG_SETTINGS_KEY,
@@ -58,7 +59,6 @@ from dictation_debug import (
     json_safe,
 )
 from dictation_clipboard import copied_dictation_notification_message
-from dictation_device_query import query_devices_with_timeout
 from dictation_feedback import (
     DictationFeedback,
     hud_clamped_processing_seconds,
@@ -154,6 +154,9 @@ DICTATION_KEY_RELEASE_CONFIRM_SECONDS = 0.2
 DICTATION_CAPTURE_STARTUP_TIMEOUT_SECONDS = 4.0
 DICTATION_STREAM_ABORT_TIMEOUT_SECONDS = 0.5
 DICTATION_STREAM_CLOSE_TIMEOUT_SECONDS = 1.0
+DICTATION_CAPTURE_WORKER_ABORT_TIMEOUT_SECONDS = 0.35
+DICTATION_CAPTURE_WORKER_STOP_TIMEOUT_SECONDS = 2.0
+DICTATION_CAPTURE_WORKER_TERMINATE_TIMEOUT_SECONDS = 0.5
 RESTART_QUIT_DELAY_SECONDS = 1.0
 DICTATION_MODEL_LOAD_TIMEOUT_SECONDS = 30.0
 AUDIO_DEVICE_QUERY_TIMEOUT_SECONDS = 2.0
@@ -192,9 +195,8 @@ class LWhisDictation(rumps.App):
         self._dictation_capture_startup_timer_generation = None
         self._dictation_physical_key_seen_down = False
         self._dictation_physical_key_up_since = None
-        self._dictation_stream = None
-        self._dictation_stream_release_ids = set()
-        self._dictation_stream_lock = threading.Lock()
+        self._dictation_capture_worker = None
+        self._dictation_capture_worker_lock = threading.Lock()
         self._dictation_language_mode = DICTATION_LANGUAGE_ENGLISH
         self._dictation_shift_fallback = False
         self._processing = False
@@ -271,6 +273,12 @@ class LWhisDictation(rumps.App):
             parts.append(f"{key}={rendered}")
         self._log(" ".join(parts))
 
+    def _dictation_capture_worker_command(self):
+        return dictation_capture_worker_command(
+            executable=sys.executable,
+            script_path=APP_DIR / "dictation_capture_worker.py",
+        )
+
     def _query_devices(self, *, prefer_cache=False, reason="general"):
         if prefer_cache and self._cached_devices:
             self._log_startup_event(
@@ -280,12 +288,16 @@ class LWhisDictation(rumps.App):
             )
             return list(self._cached_devices)
         started_at = time.perf_counter()
-        devices, ok = query_devices_with_timeout(
-            sd.query_devices,
-            timeout_seconds=AUDIO_DEVICE_QUERY_TIMEOUT_SECONDS,
-            fallback=self._cached_devices,
-            log=self._log,
-        )
+        try:
+            devices = query_devices_with_worker(
+                command=self._dictation_capture_worker_command(),
+                timeout_seconds=AUDIO_DEVICE_QUERY_TIMEOUT_SECONDS,
+            )
+            ok = True
+        except Exception as exc:
+            self._log(f"[dictation] audio device worker query failed: {exc}")
+            devices = list(self._cached_devices)
+            ok = False
         self._log_startup_event(
             "device query completed",
             elapsed_ms=(time.perf_counter() - started_at) * 1000.0,
@@ -737,7 +749,10 @@ class LWhisDictation(rumps.App):
                 return
             cmd_held = bool(flags & command_mask)
             if cmd_held and self._cmd_down_time is None:
-                if self._dictation_capture_thread_active():
+                if (
+                    self._dictation_capture_thread_active()
+                    or self._dictation_capture_worker_active()
+                ):
                     self._force_stop_dictation_capture("right-command re-press")
                     return
                 if self._dictation_thread and self._dictation_thread.is_alive():
@@ -775,6 +790,7 @@ class LWhisDictation(rumps.App):
                     self._recording
                     or self._pending_state == "recording"
                     or self._dictation_capture_thread_active()
+                    or self._dictation_capture_worker_active()
                 ):
                     if short_hold:
                         self._dictation_short_hold_cancel = True
@@ -854,7 +870,7 @@ class LWhisDictation(rumps.App):
         self._pending_state = "restarting"
         self._dictation_feedback.show_restarting()
         self._log(f"[dictation] restart requested: {reason}")
-        self._schedule_active_dictation_stream_release(f"restart: {reason}")
+        self._finish_active_dictation_capture_worker_async(f"restart: {reason}")
         self._restore_audio_duck()
         try:
             write_restart_marker(RESTART_MARKER_FILE)
@@ -880,6 +896,75 @@ class LWhisDictation(rumps.App):
             thread is not None
             and thread.is_alive()
             and self._dictation_thread_generation == self._dictation_capture_generation
+        )
+
+    def _set_active_dictation_capture_worker(self, worker):
+        with self._dictation_capture_worker_lock:
+            self._dictation_capture_worker = worker
+
+    def _clear_active_dictation_capture_worker(self, worker):
+        with self._dictation_capture_worker_lock:
+            if self._dictation_capture_worker is worker:
+                self._dictation_capture_worker = None
+
+    def _active_dictation_capture_worker(self):
+        with self._dictation_capture_worker_lock:
+            return self._dictation_capture_worker
+
+    def _dictation_capture_worker_active(self):
+        worker = self._active_dictation_capture_worker()
+        return worker is not None and worker.is_alive()
+
+    def _finish_dictation_capture_worker_async(
+        self,
+        worker,
+        reason,
+        *,
+        graceful_timeout_seconds=None,
+    ):
+        if worker is None:
+            return False
+        timeout = (
+            DICTATION_CAPTURE_WORKER_STOP_TIMEOUT_SECONDS
+            if graceful_timeout_seconds is None
+            else graceful_timeout_seconds
+        )
+        self._log(
+            "[dictation] scheduling capture worker release "
+            f"pid={worker.pid} reason={reason}"
+        )
+
+        def on_finished(result):
+            self._clear_active_dictation_capture_worker(worker)
+            self._log(
+                "[dictation] capture worker release finished "
+                f"ok={bool(result.get('ok'))} "
+                f"pid={result.get('pid')} "
+                f"exit_code={result.get('exit_code')} "
+                f"forced={bool(result.get('forced'))} "
+                f"killed={bool(result.get('killed'))} "
+                f"stop_requested={bool(result.get('stop_requested'))} "
+                f"reason={reason}"
+            )
+
+        return worker.finish_async(
+            reason=reason,
+            graceful_timeout_seconds=timeout,
+            terminate_timeout_seconds=DICTATION_CAPTURE_WORKER_TERMINATE_TIMEOUT_SECONDS,
+            on_finished=on_finished,
+        )
+
+    def _finish_active_dictation_capture_worker_async(
+        self,
+        reason,
+        *,
+        graceful_timeout_seconds=None,
+    ):
+        worker = self._active_dictation_capture_worker()
+        return self._finish_dictation_capture_worker_async(
+            worker,
+            reason,
+            graceful_timeout_seconds=graceful_timeout_seconds,
         )
 
     def _cancel_dictation_capture_startup_watchdog(self, generation=None):
@@ -932,7 +1017,10 @@ class LWhisDictation(rumps.App):
             recording=self._recording,
             capture_ready=self._dictation_capture_ready,
             pending_state=self._pending_state,
-            thread_active=self._dictation_capture_thread_active(),
+            thread_active=(
+                self._dictation_capture_thread_active()
+                or self._dictation_capture_worker_active()
+            ),
         ):
             return False
 
@@ -956,13 +1044,19 @@ class LWhisDictation(rumps.App):
             started_at=startup_started_at or time.perf_counter(),
             **fields,
         )
-        self._schedule_active_dictation_stream_release(reason)
+        self._finish_active_dictation_capture_worker_async(
+            reason,
+            graceful_timeout_seconds=DICTATION_CAPTURE_WORKER_ABORT_TIMEOUT_SECONDS,
+        )
         self._restore_audio_duck_async(startup_started_at=startup_started_at)
         return True
 
     def _force_stop_dictation_capture(self, reason):
-        thread_active = self._dictation_capture_thread_active()
-        if not (self._recording or self._pending_state == "recording" or thread_active):
+        capture_active = (
+            self._dictation_capture_thread_active()
+            or self._dictation_capture_worker_active()
+        )
+        if not (self._recording or self._pending_state == "recording" or capture_active):
             return False
         if self._abort_dictation_capture_startup(
             reason,
@@ -975,63 +1069,20 @@ class LWhisDictation(rumps.App):
             self._pending_state = "idle"
             self._dictation_feedback.hide_processing()
         self._log(f"[dictation] force stop requested: {reason}")
-        self._schedule_active_dictation_stream_release(reason)
-        return True
-
-    def _mark_dictation_stream_release_started(self, stream):
-        stream_id = id(stream)
-        with self._dictation_stream_lock:
-            if stream_id in self._dictation_stream_release_ids:
-                return False
-            self._dictation_stream_release_ids.add(stream_id)
-            return True
-
-    def _mark_dictation_stream_release_finished(self, stream):
-        stream_id = id(stream)
-        with self._dictation_stream_lock:
-            self._dictation_stream_release_ids.discard(stream_id)
-            if self._dictation_stream is stream:
-                self._dictation_stream = None
-
-    def _clear_active_dictation_stream(self, stream):
-        with self._dictation_stream_lock:
-            if self._dictation_stream is stream:
-                self._dictation_stream = None
-
-    def _schedule_active_dictation_stream_release(self, reason):
-        with self._dictation_stream_lock:
-            stream = self._dictation_stream
-        if stream is None:
-            return False
-        return self._release_dictation_stream_async(stream, reason=reason)
-
-    def _release_dictation_stream_async(self, stream, *, reason):
-        if stream is None:
-            return False
-        if not self._mark_dictation_stream_release_started(stream):
-            return False
-        self._log(f"[dictation] scheduling async stream release: {reason}")
-
-        def on_finished(ok):
-            self._mark_dictation_stream_release_finished(stream)
-            self._log(
-                "[dictation] async stream release finished "
-                f"ok={bool(ok)} reason={reason}"
-            )
-
-        release_stream_async(
-            stream,
-            log=lambda message: self._log(f"[dictation] {message}"),
-            abort_timeout_seconds=DICTATION_STREAM_ABORT_TIMEOUT_SECONDS,
-            close_timeout_seconds=DICTATION_STREAM_CLOSE_TIMEOUT_SECONDS,
-            on_finished=on_finished,
-        )
+        self._finish_active_dictation_capture_worker_async(reason)
         return True
 
     def _maybe_start(self):
         if self._processing or self._cmd_down_time is None:
             return
         if self._dictation_capture_thread_active():
+            return
+        if self._dictation_capture_worker_active():
+            self._log("[dictation] capture worker still unwinding")
+            self._finish_active_dictation_capture_worker_async(
+                "right-command re-press",
+                graceful_timeout_seconds=DICTATION_CAPTURE_WORKER_ABORT_TIMEOUT_SECONDS,
+            )
             return
         startup_started_at = self._dictation_hotkey_started_at or time.perf_counter()
         self._log_startup_event("hold timer fired", started_at=startup_started_at)
@@ -1073,12 +1124,12 @@ class LWhisDictation(rumps.App):
         capture_started = False
         short_hold_cancel = False
         frames = []
+        worker = None
         self._log_startup_event(
             "capture thread started",
             started_at=startup_started_at,
             language_mode=language_mode,
         )
-        stream = None
         try:
             if not self._recording:
                 self._log_startup_event(
@@ -1098,7 +1149,8 @@ class LWhisDictation(rumps.App):
             if startup_pressed is True:
                 self._dictation_physical_key_seen_down = True
 
-            kwargs = dict(samplerate=SAMPLE_RATE, channels=1, dtype="float32")
+            device_index = None
+            channels = 1
             devices = None
             input_is_blackhole = False
             if self._dictation_input_index is not None:
@@ -1106,17 +1158,8 @@ class LWhisDictation(rumps.App):
                     devices = self._query_devices(prefer_cache=True, reason="record_start")
                     input_is_blackhole = self._dictation_input_is_blackhole(devices=devices)
                     device = devices[self._dictation_input_index]
-                    kwargs["channels"] = preferred_input_channels(device)
-                    check_started_at = time.perf_counter()
-                    sd.check_input_settings(device=self._dictation_input_index, **kwargs)
-                    self._log_startup_event(
-                        "device settings checked",
-                        started_at=startup_started_at,
-                        check_elapsed_ms=(time.perf_counter() - check_started_at) * 1000.0,
-                        device_index=self._dictation_input_index,
-                        channels=kwargs["channels"],
-                    )
-                    kwargs["device"] = self._dictation_input_index
+                    channels = preferred_input_channels(device)
+                    device_index = self._dictation_input_index
                 except Exception as exc:
                     self._log_startup_event(
                         "device settings fallback",
@@ -1124,7 +1167,8 @@ class LWhisDictation(rumps.App):
                         device_index=self._dictation_input_index,
                         error=str(exc),
                     )
-                    kwargs = dict(samplerate=SAMPLE_RATE, channels=1, dtype="float32")
+                    device_index = None
+                    channels = 1
             else:
                 self._log_startup_event(
                     "device query skipped",
@@ -1140,67 +1184,27 @@ class LWhisDictation(rumps.App):
                     else "recording_cleared",
                 )
                 return
+
+            worker = DictationCaptureWorkerProcess(
+                command=self._dictation_capture_worker_command(),
+                sample_rate=SAMPLE_RATE,
+                channels=channels,
+                device_index=device_index,
+                block_size=512,
+                abort_timeout_seconds=DICTATION_STREAM_ABORT_TIMEOUT_SECONDS,
+                close_timeout_seconds=DICTATION_STREAM_CLOSE_TIMEOUT_SECONDS,
+                log=self._log,
+            ).start()
+            self._set_active_dictation_capture_worker(worker)
             self._log_startup_event(
-                "stream opening",
+                "capture worker started",
                 started_at=startup_started_at,
-                device_index=kwargs.get("device", "default"),
-                channels=kwargs["channels"],
+                pid=worker.pid,
+                device_index=device_index if device_index is not None else "default",
+                channels=channels,
                 input_is_blackhole=input_is_blackhole,
                 cached_devices=len(devices or []),
             )
-            stream_open_started_at = time.perf_counter()
-            stream = sd.InputStream(**kwargs)
-            self._log_startup_event(
-                "stream opened",
-                started_at=startup_started_at,
-                stream_open_ms=(time.perf_counter() - stream_open_started_at) * 1000.0,
-            )
-            with self._dictation_stream_lock:
-                if not self._dictation_capture_is_current(generation) or not self._recording:
-                    self._log_startup_event(
-                        "capture cancelled after stream open",
-                        started_at=startup_started_at,
-                        reason="stale_generation"
-                        if not self._dictation_capture_is_current(generation)
-                        else "recording_cleared",
-                    )
-                    return
-                self._dictation_stream = stream
-            self._log_startup_event("stream starting", started_at=startup_started_at)
-            stream_start_started_at = time.perf_counter()
-            stream.start()
-            self._log_startup_event(
-                "stream started",
-                started_at=startup_started_at,
-                stream_start_ms=(time.perf_counter() - stream_start_started_at) * 1000.0,
-            )
-            if not self._dictation_capture_is_current(generation) or not self._recording:
-                self._log_startup_event(
-                    "capture cancelled after stream start",
-                    started_at=startup_started_at,
-                    reason="stale_generation"
-                    if not self._dictation_capture_is_current(generation)
-                    else "recording_cleared",
-                )
-                return
-            self._begin_audio_duck_async(
-                devices=devices,
-                startup_started_at=startup_started_at,
-            )
-            started = time.monotonic()
-            self._dictation_recording_started_at = started
-            startup_pressed = any_key_is_pressed(COMMAND_KEY_CODES)
-            if should_cancel_before_capture_ready(
-                recording=self._recording,
-                key_pressed=startup_pressed,
-            ):
-                self._recording = False
-                self._log("[dictation] capture cancelled before ready: key released")
-                return
-            if startup_pressed is True:
-                self._dictation_physical_key_seen_down = True
-            if not self._recording:
-                return
 
             def announce_capture_ready():
                 nonlocal started
@@ -1230,6 +1234,93 @@ class LWhisDictation(rumps.App):
                     hud_request_ms=(time.perf_counter() - hud_started_at) * 1000.0,
                 )
 
+            def handle_worker_event(event):
+                nonlocal capture_started, started
+                event_type = event.get("type")
+                if event_type == "chunk":
+                    if not self._dictation_capture_is_current(generation) or not self._recording:
+                        return None
+                    chunk = decode_audio_chunk_event(event)
+                    if not capture_started:
+                        announce_capture_ready()
+                        if not self._dictation_capture_ready:
+                            return None
+                        capture_started = True
+                    frames.append(chunk.copy())
+                    return None
+                if event_type == "device_settings_checked":
+                    self._log_startup_event(
+                        "device settings checked",
+                        started_at=startup_started_at,
+                        check_elapsed_ms=float(event.get("check_elapsed_ms") or 0.0),
+                        device_index=event.get("device_index"),
+                        channels=event.get("channels"),
+                    )
+                    return None
+                if event_type == "device_settings_fallback":
+                    self._log_startup_event(
+                        "device settings fallback",
+                        started_at=startup_started_at,
+                        device_index=event.get("device_index"),
+                        error=event.get("error"),
+                    )
+                    return None
+                if event_type == "stream_opening":
+                    self._log_startup_event(
+                        "stream opening",
+                        started_at=startup_started_at,
+                        device_index=event.get("device_index", "default"),
+                        channels=event.get("channels"),
+                        input_is_blackhole=input_is_blackhole,
+                        cached_devices=len(devices or []),
+                    )
+                    return None
+                if event_type == "stream_opened":
+                    self._log_startup_event(
+                        "stream opened",
+                        started_at=startup_started_at,
+                        stream_open_ms=float(event.get("stream_open_ms") or 0.0),
+                    )
+                    return None
+                if event_type == "stream_starting":
+                    self._log_startup_event("stream starting", started_at=startup_started_at)
+                    return None
+                if event_type == "stream_started":
+                    self._log_startup_event(
+                        "stream started",
+                        started_at=startup_started_at,
+                        stream_start_ms=float(event.get("stream_start_ms") or 0.0),
+                    )
+                    self._begin_audio_duck_async(
+                        devices=devices,
+                        startup_started_at=startup_started_at,
+                    )
+                    startup_pressed = any_key_is_pressed(COMMAND_KEY_CODES)
+                    if should_cancel_before_capture_ready(
+                        recording=self._recording,
+                        key_pressed=startup_pressed,
+                    ):
+                        self._recording = False
+                        self._log("[dictation] capture cancelled before ready: key released")
+                    elif startup_pressed is True:
+                        self._dictation_physical_key_seen_down = True
+                    return None
+                if event_type == "release_log":
+                    self._log(f"[dictation] capture worker {event.get('message')}")
+                    return None
+                if event_type == "release_finished":
+                    self._log(
+                        "[dictation] capture worker stream release finished "
+                        f"ok={bool(event.get('ok'))}"
+                    )
+                    return None
+                if event_type == "worker_output_closed":
+                    return "worker_output_closed"
+                if event_type == "error":
+                    raise RuntimeError(event.get("message") or "capture worker failed")
+                self._log(f"[dictation] capture worker event ignored: {event_type}")
+                return None
+
             while True:
                 if not self._dictation_capture_is_current(generation):
                     self._log_startup_event(
@@ -1238,6 +1329,13 @@ class LWhisDictation(rumps.App):
                         generation=generation,
                     )
                     return
+                event = worker.next_event(timeout_seconds=0.01)
+                if event is not None:
+                    worker_result = handle_worker_event(event)
+                    if worker_result == "worker_output_closed" and self._recording:
+                        raise RuntimeError(
+                            f"capture worker exited unexpectedly code={worker.poll()}"
+                        )
                 now = time.monotonic()
                 elapsed = now - started
                 pressed = any_key_is_pressed(COMMAND_KEY_CODES)
@@ -1268,14 +1366,6 @@ class LWhisDictation(rumps.App):
                         self._log("[dictation] stopped by max-duration failsafe")
                     self._recording = False
                     break
-                capture_started = append_chunk_after_capture_ready(
-                    stream,
-                    frames,
-                    block_size=512,
-                    capture_ready=capture_started,
-                    on_capture_ready=announce_capture_ready,
-                    on_wait=lambda: time.sleep(0.01),
-                )
         except Exception as e:
             print(f"[record] {e}")
             self._log(f"[dictation] capture failed: {e}")
@@ -1288,7 +1378,6 @@ class LWhisDictation(rumps.App):
                 if self._pending_state == "recording":
                     self._pending_state = "idle"
                     self._dictation_feedback.hide_processing()
-                self._clear_active_dictation_stream(stream)
                 self._frames = frames
                 self._cmd_down_time = None
                 self._dictation_recording_started_at = None
@@ -1298,7 +1387,10 @@ class LWhisDictation(rumps.App):
                     play_end_cue=capture_started,
                     startup_started_at=startup_started_at,
                 )
-                self._release_dictation_stream_async(stream, reason="capture finished")
+                self._finish_dictation_capture_worker_async(
+                    worker,
+                    "capture finished",
+                )
                 short_hold_cancel = self._dictation_short_hold_cancel
                 self._log_startup_event(
                     "capture finished",
@@ -1311,8 +1403,11 @@ class LWhisDictation(rumps.App):
                 self._dictation_thread_generation = None
                 self._dictation_short_hold_cancel = False
             else:
-                self._clear_active_dictation_stream(stream)
-                self._release_dictation_stream_async(stream, reason="stale capture finished")
+                self._finish_dictation_capture_worker_async(
+                    worker,
+                    "stale capture finished",
+                    graceful_timeout_seconds=DICTATION_CAPTURE_WORKER_ABORT_TIMEOUT_SECONDS,
+                )
                 self._log_startup_event(
                     "stale capture finished",
                     started_at=startup_started_at,

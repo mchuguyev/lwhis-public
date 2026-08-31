@@ -32,14 +32,16 @@ class _Stream:
 
 
 class DictationCaptureTests(unittest.TestCase):
-    def test_dictation_app_uses_bounded_stream_release(self):
+    def test_dictation_app_uses_disposable_capture_worker(self):
         source = (Path(__file__).resolve().parents[1] / "dictation_app.py").read_text()
 
-        self.assertIn("release_stream_async(", source)
-        self.assertIn("def _release_dictation_stream_async", source)
+        self.assertIn("DictationCaptureWorkerProcess(", source)
+        self.assertIn("decode_audio_chunk_event(", source)
+        self.assertIn("query_devices_with_worker(", source)
+        self.assertIn("def _finish_dictation_capture_worker_async", source)
         self.assertIn('_force_stop_dictation_capture("right-command re-press")', source)
-        self.assertIn("stream.start()", source)
-        self.assertNotIn("with sd.InputStream", source)
+        self.assertNotIn("import sounddevice as sd", source)
+        self.assertNotIn("sd.InputStream", source)
 
     def test_capture_startup_abort_predicate_only_matches_not_ready_capture(self):
         self.assertTrue(should_abort_capture_startup(
@@ -197,7 +199,7 @@ class DictationCaptureTests(unittest.TestCase):
         self.assertIn("self._finish_capture_audio_feedback_async(", record_source)
         self.assertIn("play_end_cue=capture_started", record_source)
         self.assertIn(
-            'self._release_dictation_stream_async(stream, reason="capture finished")',
+            'self._finish_dictation_capture_worker_async(\n                    worker,\n                    "capture finished",',
             record_source,
         )
         self.assertNotIn("play_audio_cue(AUDIO_CUE_DICTATION_END)", record_source)
@@ -207,7 +209,32 @@ class DictationCaptureTests(unittest.TestCase):
             record_source.index("self._transcribe("),
         )
         self.assertLess(
-            record_source.index("self._release_dictation_stream_async("),
+            record_source.index("self._finish_dictation_capture_worker_async("),
+            record_source.index("self._transcribe("),
+        )
+
+    def test_failed_worker_release_does_not_restart_app(self):
+        source = (Path(__file__).resolve().parents[1] / "dictation_app.py").read_text()
+        tree = ast.parse(source)
+        finish_method = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "_finish_dictation_capture_worker_async"
+        )
+        record_thread = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "_record_thread"
+        )
+        finish_source = ast.get_source_segment(source, finish_method)
+        record_source = ast.get_source_segment(source, record_thread)
+
+        self.assertIn("worker.finish_async(", finish_source)
+        self.assertIn("_clear_active_dictation_capture_worker(worker)", finish_source)
+        self.assertIn("forced=", finish_source)
+        self.assertNotIn("_restart_application(", finish_source)
+        self.assertNotIn("_dictation_result_delivery_active", record_source)
+        self.assertLess(
+            record_source.index("self._finish_dictation_capture_worker_async("),
             record_source.index("self._transcribe("),
         )
 
@@ -238,7 +265,7 @@ class DictationCaptureTests(unittest.TestCase):
         self.assertNotIn("play_audio_cue(AUDIO_CUE_DICTATION_START)", record_source)
         self.assertNotIn("play_audio_cue,", source)
 
-    def test_force_stop_does_not_abort_stream_from_hotkey_handler(self):
+    def test_force_stop_requests_worker_release_from_hotkey_handler(self):
         source = (Path(__file__).resolve().parents[1] / "dictation_app.py").read_text()
         tree = ast.parse(source)
         force_stop = next(
@@ -253,7 +280,8 @@ class DictationCaptureTests(unittest.TestCase):
 
         self.assertNotIn("_abort_active_dictation_stream", called_methods)
         self.assertNotIn("release_stream_best_effort", called_methods)
-        self.assertIn("_schedule_active_dictation_stream_release", called_methods)
+        self.assertIn("_finish_active_dictation_capture_worker_async", called_methods)
+        self.assertNotIn("_restart_application", called_methods)
 
     def test_marks_capture_ready_after_first_audio_read_before_appending(self):
         events = []
