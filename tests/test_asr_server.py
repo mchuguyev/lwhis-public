@@ -100,7 +100,7 @@ class ASRServerTests(unittest.TestCase):
             np.array([0.1, 0.2, -0.3], dtype=np.float32),
         )
 
-    def test_transcribe_endpoint_keeps_mlx_cache_by_default(self):
+    def test_transcribe_endpoint_clears_mlx_cache_by_default(self):
         from asr_server import create_asr_http_server
 
         backend = FakeBackend()
@@ -116,14 +116,14 @@ class ASRServerTests(unittest.TestCase):
                 )
 
         self.assertEqual(result["text"], "hello")
-        clear_cache.assert_not_called()
+        clear_cache.assert_called_once()
 
-    def test_transcribe_endpoint_can_clear_mlx_cache_after_request(self):
+    def test_transcribe_endpoint_can_skip_mlx_cache_clear_after_request(self):
         from asr_server import create_asr_http_server
 
         backend = FakeBackend()
         backend.loaded_repo = "repo"
-        with patch.dict("os.environ", {"LWHIS_ASR_CLEAR_MLX_CACHE_AFTER_REQUEST": "1"}, clear=True), \
+        with patch.dict("os.environ", {"LWHIS_ASR_CLEAR_MLX_CACHE_AFTER_REQUEST": "0"}, clear=True), \
                 patch("asr_server._clear_mlx_cache") as clear_cache:
             with _running_server(create_asr_http_server(backend=backend)) as endpoint:
                 result = ASRClient(endpoint).transcribe(
@@ -134,7 +134,7 @@ class ASRServerTests(unittest.TestCase):
                 )
 
         self.assertEqual(result["text"], "hello")
-        clear_cache.assert_called_once()
+        clear_cache.assert_not_called()
 
     def test_default_model_cache_idle_unload_is_ten_minutes(self):
         import asr_server
@@ -198,21 +198,21 @@ class ASRServerTests(unittest.TestCase):
             result = asr_server._transcribe_with_cache_cleanup(request_obj, backend=None)
 
         self.assertEqual(result["text"], "ok")
-        clear_cache.assert_not_called()
+        clear_cache.assert_called_once()
         schedule.assert_called_once()
 
-    def test_transcribe_cleanup_can_clear_mlx_cache_after_request(self):
+    def test_transcribe_cleanup_can_skip_mlx_cache_clear_after_request(self):
         import asr_server
 
         request_obj = TranscribeRequest(audio=np.array([0.1], dtype=np.float32), model_repo="repo")
-        with patch.dict("os.environ", {"LWHIS_ASR_CLEAR_MLX_CACHE_AFTER_REQUEST": "true"}), \
+        with patch.dict("os.environ", {"LWHIS_ASR_CLEAR_MLX_CACHE_AFTER_REQUEST": "false"}), \
                 patch("asr_server.asr.transcribe_in_process", return_value={"text": "ok"}), \
                 patch("asr_server._clear_mlx_cache") as clear_cache, \
                 patch("asr_server._schedule_model_cache_idle_unload") as schedule:
             result = asr_server._transcribe_with_cache_cleanup(request_obj, backend=None)
 
         self.assertEqual(result["text"], "ok")
-        clear_cache.assert_called_once()
+        clear_cache.assert_not_called()
         schedule.assert_called_once()
 
     def test_transcribe_cleanup_skips_idle_unload_for_injected_backend(self):

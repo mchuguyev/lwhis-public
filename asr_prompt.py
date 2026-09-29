@@ -42,7 +42,7 @@ def normalize_glossary(value):
     return result
 
 
-def build_initial_prompt(terms):
+def build_initial_prompt(terms, *, prompt_style=None):
     clean = [
         term
         for term in normalize_glossary(",".join(terms))
@@ -50,6 +50,8 @@ def build_initial_prompt(terms):
     ]
     if not clean:
         return None
+    if prompt_style == "terms":
+        return ", ".join(clean)
     return f"Use these domain terms when appropriate: {', '.join(clean)}."
 
 

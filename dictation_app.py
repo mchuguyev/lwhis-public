@@ -78,6 +78,7 @@ from dictation_processing_estimate import (
 )
 from dictation_language import (
     DICTATION_LANGUAGE_ENGLISH,
+    DICTATION_LANGUAGE_ENGLISH_RUSSIAN,
     dictation_allowed_result_languages,
     dictation_asr_language,
     dictation_fallback_asr_language,
@@ -1593,8 +1594,16 @@ class LWhisDictation(rumps.App):
                 f"extra={previous_extra:.2f}->{self._hud_rewarm_extra_seconds:.2f}"
             )
 
-    def _current_initial_prompt(self):
-        return build_initial_prompt(self._prompt_glossary_terms)
+    def _current_initial_prompt(self, *, language_mode=DICTATION_LANGUAGE_ENGLISH):
+        prompt_style = (
+            "terms"
+            if language_mode == DICTATION_LANGUAGE_ENGLISH_RUSSIAN
+            else None
+        )
+        return build_initial_prompt(
+            self._prompt_glossary_terms,
+            prompt_style=prompt_style,
+        )
 
     def _clean_transcribed_text(self, text):
         tail_trim = trim_repeated_transcript_tail(text)
@@ -1745,7 +1754,7 @@ class LWhisDictation(rumps.App):
                 "final_decode_label": decode_label,
             }
             try:
-                initial_prompt = self._current_initial_prompt()
+                initial_prompt = self._current_initial_prompt(language_mode=language_mode)
 
                 def run_dictation_asr(*, profile, language_override=None):
                     request_kwargs = dictation_transcribe_kwargs(

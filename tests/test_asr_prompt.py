@@ -20,6 +20,12 @@ class ASRPromptTests(unittest.TestCase):
             "Use these domain terms when appropriate: Anthropic, RNA guide.",
         )
 
+    def test_build_initial_prompt_terms_style(self):
+        self.assertEqual(
+            build_initial_prompt(["AWS", "GCP"], prompt_style="terms"),
+            "AWS, GCP",
+        )
+
     def test_apply_glossary_corrections_fixes_case_and_spacing(self):
         result = apply_glossary_corrections(
             "Open ray cast and l whis.",

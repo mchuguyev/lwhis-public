@@ -44,6 +44,17 @@ class DictationLanguageFallbackWiringTests(unittest.TestCase):
         self.assertIn("processing hud skipped", source)
         self.assertIn("should_show_done = complete_processing_hud", source)
 
+    def test_mixed_language_uses_terms_only_prompt(self):
+        source = (ROOT / "dictation_app.py").read_text()
+
+        self.assertIn("DICTATION_LANGUAGE_ENGLISH_RUSSIAN", source)
+        self.assertIn('if language_mode == DICTATION_LANGUAGE_ENGLISH_RUSSIAN', source)
+        self.assertIn('prompt_style == "terms"', (ROOT / "asr_prompt.py").read_text())
+        self.assertIn(
+            "initial_prompt = self._current_initial_prompt(language_mode=language_mode)",
+            source,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

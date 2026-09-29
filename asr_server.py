@@ -43,8 +43,8 @@ def _model_cache_idle_unload_seconds():
 def _clear_mlx_cache_after_request_enabled():
     value = os.environ.get("LWHIS_ASR_CLEAR_MLX_CACHE_AFTER_REQUEST")
     if value is None:
-        return False
-    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+        return True
+    return str(value).strip().lower() not in {"0", "false", "no", "off"}
 
 
 def _clear_mlx_cache():
