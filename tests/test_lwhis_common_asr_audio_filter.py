@@ -13,6 +13,7 @@ from lwhis_common.asr_audio_filter import (
     prepare_audio_for_asr,
     should_keep_result,
     speech_activity_seconds,
+    trim_trailing_unsupported_segment,
     trim_repeated_transcript_tail,
     trim_to_speech_activity,
 )
@@ -187,6 +188,112 @@ class ASRAudioFilterTests(unittest.TestCase):
         self.assertFalse(is_standalone_subtitle_artifact("He said thank you for watching and then moved on."))
         self.assertTrue(should_keep_result({"text": "We need subtitles by Friday for the demo."}))
         self.assertFalse(should_keep_result({"text": "Subtitles by the Amara.org community"}))
+
+    def test_trim_trailing_unsupported_segment_removes_silent_tail(self):
+        audio = speech_band_audio(3.0, total_seconds=4.0)
+        result = {
+            "text": "Keep this useful note. Phantom generated words.",
+            "segments": [
+                {
+                    "start": 0.0,
+                    "end": 3.0,
+                    "text": "Keep this useful note.",
+                },
+                {
+                    "start": 3.8,
+                    "end": 4.0,
+                    "text": " Phantom generated words.",
+                },
+            ],
+        }
+
+        trim = trim_trailing_unsupported_segment(
+            result,
+            audio=audio,
+            profile=ASR_AUDIO_PROFILE_DICTATION,
+        )
+
+        self.assertTrue(trim.trimmed)
+        self.assertEqual(trim.text, "Keep this useful note.")
+
+    def test_trim_trailing_unsupported_segment_removes_glossary_like_silent_tail(self):
+        audio = speech_band_audio(3.0, total_seconds=4.0)
+        result = {
+            "text": "Keep this useful note. GlossaryTerm ProductName.",
+            "segments": [
+                {
+                    "start": 0.0,
+                    "end": 3.0,
+                    "text": "Keep this useful note.",
+                },
+                {
+                    "start": 3.8,
+                    "end": 4.0,
+                    "text": " GlossaryTerm ProductName.",
+                },
+            ],
+        }
+
+        trim = trim_trailing_unsupported_segment(
+            result,
+            audio=audio,
+            profile=ASR_AUDIO_PROFILE_DICTATION,
+        )
+
+        self.assertTrue(trim.trimmed)
+        self.assertEqual(trim.text, "Keep this useful note.")
+
+    def test_trim_trailing_unsupported_segment_keeps_audio_supported_tail(self):
+        audio = speech_band_audio(4.0, total_seconds=4.0)
+        result = {
+            "text": "Keep this useful note. Real final words.",
+            "segments": [
+                {
+                    "start": 0.0,
+                    "end": 3.0,
+                    "text": "Keep this useful note.",
+                },
+                {
+                    "start": 3.0,
+                    "end": 4.0,
+                    "text": " Real final words.",
+                },
+            ],
+        }
+
+        trim = trim_trailing_unsupported_segment(
+            result,
+            audio=audio,
+            profile=ASR_AUDIO_PROFILE_DICTATION,
+        )
+
+        self.assertFalse(trim.trimmed)
+        self.assertEqual(trim.text, result["text"])
+
+    def test_trim_trailing_unsupported_segment_keeps_tail_without_audio_evidence(self):
+        result = {
+            "text": "Keep this useful note. Real final words.",
+            "segments": [
+                {
+                    "start": 0.0,
+                    "end": 3.0,
+                    "text": "Keep this useful note.",
+                },
+                {
+                    "start": 3.0,
+                    "end": 5.0,
+                    "text": " Real final words.",
+                },
+            ],
+        }
+
+        trim = trim_trailing_unsupported_segment(
+            result,
+            profile=ASR_AUDIO_PROFILE_DICTATION,
+        )
+
+        self.assertFalse(trim.trimmed)
+        self.assertEqual(trim.text, result["text"])
 
     def test_should_keep_result_reuses_profiled_sparse_audio_check(self):
         audio = np.zeros(16000 * 8, dtype=np.float32)

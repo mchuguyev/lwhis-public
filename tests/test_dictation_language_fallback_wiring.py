@@ -18,8 +18,10 @@ class DictationLanguageFallbackWiringTests(unittest.TestCase):
     def test_transcribe_cleans_text_before_insert(self):
         source = (ROOT / "dictation_app.py").read_text()
 
-        self.assertIn("tail_trim = trim_repeated_transcript_tail(text)", source)
-        self.assertIn("self._clean_transcribed_text(raw_text)", source)
+        self.assertIn("segment_trim = trim_trailing_unsupported_segment(", source)
+        self.assertIn("tail_trim = trim_repeated_transcript_tail(segment_trim.text)", source)
+        self.assertIn("self._clean_transcribed_text(", source)
+        self.assertIn('"trailing_segment"', source)
         self.assertIn("glossary_corrections", source)
         self.assertIn('"transcript_cleanup": json_safe(transcript_cleanup)', source)
         self.assertIn('"glossary_corrections": json_safe(glossary_corrections)', source)

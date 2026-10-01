@@ -36,7 +36,9 @@ from asr_audio_filter import (
     should_keep_text,
     speech_activity_ratio,
     speech_activity_seconds,
+    trailing_transcript_segment_trim_metadata,
     repeated_transcript_tail_trim_metadata,
+    trim_trailing_unsupported_segment,
     trim_repeated_transcript_tail,
 )
 

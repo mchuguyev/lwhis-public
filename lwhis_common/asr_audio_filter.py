@@ -42,6 +42,7 @@ __all__ = (
     "ASRAudioQualityProfile",
     "ASRAudioPreparationResult",
     "RepeatedTranscriptTailTrimResult",
+    "TrailingTranscriptSegmentTrimResult",
     "asr_audio_preparation_metadata",
     "asr_audio_trim_metadata",
     "audio_quality_profile",
@@ -58,7 +59,9 @@ __all__ = (
     "speech_activity_ratio",
     "speech_activity_seconds",
     "speech_activity_supports_transcript_text",
+    "trailing_transcript_segment_trim_metadata",
     "repeated_transcript_tail_trim_metadata",
+    "trim_trailing_unsupported_segment",
     "trim_repeated_transcript_tail",
     "trim_to_speech_activity",
     "transcript_word_count",
@@ -165,6 +168,16 @@ class RepeatedTranscriptTailTrimResult:
     end: int | None = None
     repeated_unit: str = ""
     repeat_count: int = 0
+
+
+@dataclass(frozen=True)
+class TrailingTranscriptSegmentTrimResult:
+    text: str
+    trimmed: bool
+    start: int | None = None
+    end: int | None = None
+    segment_text: str = ""
+    reason: str = ""
 
 
 _PROFILE_CONFIGS = {
@@ -855,6 +868,118 @@ def _segment_exceeds_audio_duration(segment, audio_duration_seconds):
     if end is None:
         return False
     return end > float(audio_duration_seconds) + MAX_ASR_SEGMENT_END_OVERRUN_SECONDS
+
+
+def _text_without_trailing_segment(text, segment_text):
+    value = str(text or "")
+    segment_text = str(segment_text or "").strip()
+    if not value.strip() or not segment_text:
+        return None, None, None
+    trimmed_end = len(value.rstrip())
+    candidate = value[:trimmed_end]
+    start = candidate.rfind(segment_text)
+    if start < 0:
+        return None, None, None
+    suffix = candidate[start + len(segment_text):]
+    if suffix.strip():
+        return None, None, None
+    clean = candidate[:start].rstrip()
+    if not clean:
+        return None, None, None
+    return clean, start, trimmed_end
+
+
+def _segment_speech_activity_status(
+    segment,
+    audio,
+    *,
+    sample_rate=16000,
+    profile=DEFAULT_ASR_AUDIO_PROFILE,
+):
+    if audio is None:
+        return None
+    start = _safe_float((segment or {}).get("start"))
+    end = _safe_float((segment or {}).get("end"))
+    if start is None or end is None or end <= start:
+        return None
+    arr = np.asarray(audio, dtype=np.float32).reshape(-1)
+    rate = _sample_rate_float(sample_rate)
+    if arr.size == 0 or rate <= 0.0:
+        return "unsupported"
+    start_sample = max(0, int(start * rate))
+    end_sample = min(arr.size, int(end * rate))
+    if end_sample <= start_sample:
+        return "unsupported"
+    chunk = arr[start_sample:end_sample]
+    active_seconds, total_seconds = speech_activity_seconds(
+        chunk,
+        sample_rate=sample_rate,
+        profile=profile,
+    )
+    ratio = active_seconds / total_seconds if total_seconds > 0.0 else 0.0
+    if active_seconds <= 0.0:
+        return "unsupported"
+    if _has_sufficient_speech_activity_metrics(
+        active_seconds=active_seconds,
+        total_seconds=total_seconds,
+        ratio=ratio,
+        rms=audio_rms(chunk),
+        peak=audio_peak(chunk),
+        profile=profile,
+    ):
+        return "supported"
+    return "weak"
+
+
+def trim_trailing_unsupported_segment(
+    result,
+    *,
+    text=None,
+    audio=None,
+    sample_rate=16000,
+    profile=DEFAULT_ASR_AUDIO_PROFILE,
+):
+    result = result or {}
+    value = str(text if text is not None else result.get("text", "") or "")
+    segments = result.get("segments") or []
+    text_segments = [
+        segment
+        for segment in segments
+        if str((segment or {}).get("text", "")).strip()
+    ]
+    if not value.strip() or not text_segments:
+        return TrailingTranscriptSegmentTrimResult(value, False)
+    trailing = text_segments[-1]
+    segment_text = str(trailing.get("text", "") or "").strip()
+    clean, start, end = _text_without_trailing_segment(value, segment_text)
+    if clean is None:
+        return TrailingTranscriptSegmentTrimResult(value, False)
+    speech_status = _segment_speech_activity_status(
+        trailing,
+        audio,
+        sample_rate=sample_rate,
+        profile=profile,
+    )
+    if speech_status != "unsupported":
+        return TrailingTranscriptSegmentTrimResult(value, False)
+    return TrailingTranscriptSegmentTrimResult(
+        text=clean,
+        trimmed=True,
+        start=start,
+        end=end,
+        segment_text=segment_text,
+        reason="unsupported_trailing_segment",
+    )
+
+
+def trailing_transcript_segment_trim_metadata(result):
+    return {
+        "trimmed": bool(getattr(result, "trimmed", False)),
+        "start": getattr(result, "start", None),
+        "end": getattr(result, "end", None),
+        "segment_text": str(getattr(result, "segment_text", "") or ""),
+        "reason": str(getattr(result, "reason", "") or ""),
+    }
 
 
 def _has_pathological_compression(segments):
