@@ -277,7 +277,7 @@ def main(argv=None):
         "--debug-root",
         type=Path,
         default=default_dictation_debug_root(),
-        help="Directory containing debug capture folders with audio.wav files.",
+        help="Directory containing legacy debug capture folders with audio.wav files.",
     )
     parser.add_argument("--audio", type=Path, action="append", default=[])
     parser.add_argument("--models", default="turbo,large-v3")
@@ -306,7 +306,8 @@ def main(argv=None):
         )
     if not cases:
         raise SystemExit(
-            "No cases found. Enable Save Debug Dictations, or pass --audio /path/to/audio.wav."
+            "No cases found. Extract audio.wav from Settings > Reveal Last Dictation, "
+            "then pass --audio /path/to/audio.wav."
         )
 
     payload = run_comparison(

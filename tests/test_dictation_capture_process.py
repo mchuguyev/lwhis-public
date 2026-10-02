@@ -1,8 +1,12 @@
+import ast
 import base64
+import io
 import json
+from pathlib import Path
 import subprocess
 import threading
 import unittest
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -68,6 +72,48 @@ class _TimeoutProcess:
 
 
 class DictationCaptureProcessTests(unittest.TestCase):
+    def test_worker_stops_on_parent_eof_and_explicit_stop(self):
+        path = Path(__file__).resolve().parents[1] / "dictation_capture_worker.py"
+        tree = ast.parse(path.read_text())
+        node = next(item for item in tree.body
+                    if isinstance(item, ast.FunctionDef) and item.name == "_start_stop_listener")
+        for commands in ("", "invalid\n[]\n", '{"type":"stop"}\n'):
+            with self.subTest(commands=commands):
+                scope = {"sys": SimpleNamespace(stdin=io.StringIO(commands)),
+                         "json": json, "threading": threading}
+                exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), "exec"), scope)
+                stop = threading.Event()
+                thread = scope["_start_stop_listener"](stop)
+                thread.join(1)
+                self.assertFalse(thread.is_alive())
+                self.assertTrue(stop.is_set())
+
+    def test_finish_wait_is_bounded_even_if_killed_process_does_not_exit(self):
+        class StuckProcess(_TimeoutProcess):
+            def wait(self, timeout=None):
+                if timeout is None:
+                    raise AssertionError("unbounded wait")
+                raise subprocess.TimeoutExpired("worker", timeout)
+
+            def kill(self):
+                self.killed = True
+
+        process = StuckProcess()
+        results = []
+        worker = DictationCaptureWorkerProcess(
+            sample_rate=16000, channels=1, popen=lambda *args, **kwargs: process,
+        ).start()
+        for attempt in range(2):
+            self.assertTrue(worker.finish_async(
+                reason="test", graceful_timeout_seconds=0.01,
+                terminate_timeout_seconds=0.01, on_finished=results.append,
+            ))
+            self.assertTrue(worker.wait_finished(1))
+            self.assertEqual(len(results), attempt + 1)
+            self.assertTrue(results[-1]["killed"])
+            self.assertFalse(results[-1]["ok"])
+            self.assertIsNone(results[-1]["exit_code"])
+
     def test_worker_command_uses_script_path(self):
         command = dictation_capture_worker_command(
             executable="/tmp/python",
@@ -153,6 +199,8 @@ class DictationCaptureProcessTests(unittest.TestCase):
         ))
 
         self.assertTrue(finished.wait(1.0))
+        self.assertTrue(worker.wait_finished(1.0))
+        self.assertFalse(worker.finish_async(reason="duplicate", graceful_timeout_seconds=0.01))
         self.assertTrue(process.terminated)
         self.assertFalse(process.killed)
         self.assertTrue(results[0]["forced"])

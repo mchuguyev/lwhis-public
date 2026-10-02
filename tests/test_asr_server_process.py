@@ -1,4 +1,6 @@
 import tempfile
+import json
+import subprocess
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -14,7 +16,7 @@ class ASRServerProcessTests(unittest.TestCase):
                 self.assertEqual(asr_server_process.resolve_server_root(app_dir=Path("/live")), root.resolve())
 
     def test_server_root_prefers_sibling_lwhis_when_present(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict("os.environ", {}, clear=True):
             live = Path(tmp) / "lwhis-live"
             dictation = Path(tmp) / "lwhis"
             live.mkdir()
@@ -24,11 +26,29 @@ class ASRServerProcessTests(unittest.TestCase):
             self.assertEqual(asr_server_process.resolve_server_root(app_dir=live), dictation)
 
     def test_server_root_falls_back_to_current_app_dir(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict("os.environ", {}, clear=True):
             app_dir = Path(tmp) / "lwhis-live"
             app_dir.mkdir()
 
             self.assertEqual(asr_server_process.resolve_server_root(app_dir=app_dir), app_dir)
+
+    def test_renamed_dictation_prefers_its_own_server_over_named_sibling(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp) / "lwhis-public"
+            sibling = Path(tmp) / "lwhis"
+            for root in (app_dir, sibling):
+                root.mkdir()
+                (root / "asr_server.py").write_text("# marker\n")
+            with mock.patch.dict("os.environ", {}, clear=True):
+                self.assertEqual(asr_server_process.resolve_server_root(app_dir=app_dir), app_dir)
+
+    def test_custom_common_source_can_also_locate_server(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "custom-dictation"
+            source.mkdir()
+            (source / "asr_server.py").write_text("# marker\n")
+            with mock.patch.dict("os.environ", {"LWHIS_COMMON_ROOT": str(source)}, clear=True):
+                self.assertEqual(asr_server_process.resolve_server_root(app_dir=Path(tmp) / "live"), source.resolve())
 
     def test_bundled_asr_helper_is_detected_from_app_executable(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -108,7 +128,7 @@ class ASRServerProcessTests(unittest.TestCase):
 
         args, kwargs = popen.call_args
         self.assertEqual(args[0][0], "LWhis ASR Server")
-        self.assertEqual(args[0][1:], ["-m", "asr_server"])
+        self.assertEqual(args[0][1:], [str(root.resolve() / "asr_server.py")])
         self.assertEqual(kwargs["executable"], asr_server_process.sys.executable)
         self.assertEqual(kwargs["cwd"], str(root))
         self.assertEqual(kwargs["env"]["LWHIS_ASR_SERVER_CHILD"], "1")
@@ -142,12 +162,29 @@ class ASRServerProcessTests(unittest.TestCase):
                 "-j",
                 str(asr_helper_app),
                 "--args",
-                "-m",
-                "asr_server",
+                str(root.resolve() / "asr_server.py"),
             ],
         )
         self.assertNotIn("executable", kwargs)
         self.assertEqual(kwargs["cwd"], str(root))
+
+    def test_native_live_helper_loads_server_from_another_source_root(self):
+        root = Path(__file__).resolve().parents[1]
+        helper = (root.parent / "lwhis-live" / "LWhis Live.app" / "Contents" / "Helpers"
+                  / "LWhis ASR Server.app" / "Contents" / "MacOS" / "LWhis ASR Server")
+        if not helper.is_file():
+            self.skipTest("Locally built Live helper is not available")
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp)
+            (source / "server_probe.py").write_text("VALUE = 'server-owned'\n")
+            (source / "asr_server.py").write_text(
+                "import json, server_probe\nprint(json.dumps(server_probe.VALUE))\n"
+            )
+            spec = asr_server_process.asr_server_launch_spec(server_root=source)
+            completed = subprocess.run([str(helper), *spec["args"][1:]],
+                                       capture_output=True, text=True, timeout=10)
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertEqual(json.loads(completed.stdout), "server-owned")
 
 
 if __name__ == "__main__":

@@ -1,13 +1,9 @@
-"""Typed ASR contract for all LWhis transcription paths.
-
-The current implementation is an in-process adapter over ``whisper_backend``.
-``priority`` and ``sample_rate`` are contract metadata for the future local ASR
-server; the MLX backend does not receive or interpret them.
-"""
+"""Typed ASR contract and routing for all LWhis transcription paths."""
 
 from __future__ import annotations
 
 import os
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
@@ -17,6 +13,7 @@ from live_decode import DEFAULT_LIVE_DECODE, transcribe_decode_kwargs
 ASR_PRIORITY_HIGH = "high"
 ASR_PRIORITY_BULK = "bulk"
 _LAST_TRANSCRIBE_ROUTE = None
+_IN_PROCESS_LOCK = threading.RLock()
 
 
 @dataclass(frozen=True)
@@ -100,7 +97,9 @@ def transcribe_in_process(request: TranscribeRequest, *, backend=None):
             beam_available=_beam_available(backend),
         )
     )
-    return backend.transcribe(request.audio, **kwargs)
+    # Fallback and model warmup share the backend's process-wide model cache.
+    with _IN_PROCESS_LOCK:
+        return backend.transcribe(request.audio, **kwargs)
 
 
 def loaded_model_repo(*, backend=None, client=None, use_server=None):
@@ -128,15 +127,21 @@ def transcribe(
     if _server_mode_enabled(use_server, backend=backend):
         try:
             ensure = ensure_server_running or _ensure_server_running
-            if ensure():
-                active_client = client or _default_client()
+            ready = ensure()
+        except Exception:
+            ready = False
+        if ready:
+            active_client = client or _default_client()
+            try:
                 result = active_client.transcribe(request)
+            except Exception as exc:
+                if not getattr(exc, "safe_to_fallback", False):
+                    _LAST_TRANSCRIBE_ROUTE = "server_error"
+                    raise
+            else:
                 _LAST_TRANSCRIBE_ROUTE = "server"
                 return result
-        except Exception:
-            _LAST_TRANSCRIBE_ROUTE = "in_process_fallback"
-        else:
-            _LAST_TRANSCRIBE_ROUTE = "in_process_fallback"
+        _LAST_TRANSCRIBE_ROUTE = "in_process_fallback"
     else:
         _LAST_TRANSCRIBE_ROUTE = "in_process"
     result = transcribe_in_process(request, backend=backend)

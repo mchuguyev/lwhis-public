@@ -40,9 +40,14 @@ class MonoAudioBuffer:
         self._samples += len(mono)
 
     def take(self, count):
+        audio, _available_before, _filled = self.take_with_stats(count)
+        return audio
+
+    def take_with_stats(self, count):
         count = max(0, int(count or 0))
         if count == 0:
-            return np.array([], dtype=np.float32)
+            return np.array([], dtype=np.float32), self._samples, 0
+        available_before = self._samples
         out = np.zeros(count, dtype=np.float32)
         written = 0
         while written < count and self._chunks:
@@ -60,4 +65,4 @@ class MonoAudioBuffer:
             if self._offset >= len(chunk):
                 self._chunks.pop(0)
                 self._offset = 0
-        return out
+        return out, available_before, written

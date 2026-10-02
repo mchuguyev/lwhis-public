@@ -17,6 +17,7 @@ _DEFAULT_STATUS_TITLES = {
     "recording": "🎙",
     "processing": "🔄",
     "done": "✅",
+    "error": "!",
     "restarting": "🔄",
 }
 

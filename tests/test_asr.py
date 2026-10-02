@@ -1,4 +1,6 @@
 import unittest
+import threading
+from unittest.mock import Mock
 
 from live_decode import LIVE_DECODE_BEAM_3, LIVE_DECODE_GREEDY
 
@@ -23,6 +25,47 @@ class FakeBackend:
 
 
 class ASRContractTests(unittest.TestCase):
+    def test_fallback_serializes_inference_and_releases_lock_after_errors(self):
+        from asr import TranscribeRequest, transcribe
+
+        entered, release, second_entered = threading.Event(), threading.Event(), threading.Event()
+        errors = []
+
+        def decode(audio, **kwargs):
+            if kwargs["path_or_hf_repo"] == "first":
+                entered.set()
+                release.wait(2)
+                raise ValueError("decode failed")
+            second_entered.set()
+            return {"text": "ok"}
+
+        backend = FakeBackend()
+        backend.transcribe = Mock(side_effect=decode)
+
+        def run(model):
+            try:
+                transcribe(TranscribeRequest(audio=[], model_repo=model), backend=backend,
+                           use_server=True, ensure_server_running=lambda: False)
+            except ValueError as exc:
+                errors.append(str(exc))
+
+        first = threading.Thread(target=run, args=("first",))
+        second = threading.Thread(target=run, args=("second",))
+        first.start()
+        try:
+            self.assertTrue(entered.wait(1))
+            second.start()
+            self.assertFalse(second_entered.wait(0.1))
+        finally:
+            release.set()
+            first.join(2)
+            if second.ident is not None:
+                second.join(2)
+        self.assertFalse(first.is_alive())
+        self.assertFalse(second.is_alive())
+        self.assertTrue(second_entered.is_set())
+        self.assertEqual(errors, ["decode failed"])
+
     def test_transcribe_maps_request_to_backend_kwargs(self):
         from asr import TranscribeRequest, transcribe
 
@@ -167,12 +210,13 @@ class ASRContractTests(unittest.TestCase):
         self.assertEqual(client.calls, [request])
         self.assertEqual(last_transcribe_route(), "server")
 
-    def test_transcribe_falls_back_to_in_process_when_server_client_fails(self):
+    def test_transcribe_falls_back_only_when_request_was_not_sent(self):
         from asr import TranscribeRequest, last_transcribe_route, transcribe
+        from asr_client import ASRClientError
 
         class Client:
             def transcribe(self, request):
-                raise RuntimeError("server down")
+                raise ASRClientError("connection refused", safe_to_fallback=True)
 
         backend = FakeBackend()
         result = transcribe(
@@ -186,6 +230,22 @@ class ASRContractTests(unittest.TestCase):
         self.assertEqual(result["text"], "hello")
         self.assertEqual(len(backend.calls), 1)
         self.assertEqual(last_transcribe_route(), "in_process_fallback")
+
+    def test_ambiguous_server_error_never_starts_local_inference(self):
+        from asr import TranscribeRequest, last_transcribe_route, transcribe
+        from asr_client import ASRClientError
+
+        class Client:
+            def transcribe(self, request):
+                raise ASRClientError("response lost")
+
+        backend = FakeBackend()
+        with self.assertRaises(ASRClientError):
+            transcribe(TranscribeRequest(audio=[], model_repo="repo"),
+                       client=Client(), backend=backend, use_server=True,
+                       ensure_server_running=lambda: True)
+        self.assertEqual(backend.calls, [])
+        self.assertEqual(last_transcribe_route(), "server_error")
 
     def test_injected_backend_can_bypass_server_mode(self):
         from asr import TranscribeRequest, last_transcribe_route, transcribe

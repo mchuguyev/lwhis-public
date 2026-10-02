@@ -101,6 +101,7 @@ class DictationCaptureWorkerProcess:
         self._events = queue.Queue()
         self._finish_lock = threading.Lock()
         self._finish_started = False
+        self._finished = threading.Event()
 
     @property
     def pid(self):
@@ -175,9 +176,10 @@ class DictationCaptureWorkerProcess:
         on_finished=None,
     ):
         with self._finish_lock:
-            if self._finish_started:
+            if self._finish_started and not (self._finished.is_set() and self.is_alive()):
                 return False
             self._finish_started = True
+            self._finished.clear()
         thread = threading.Thread(
             target=self._finish,
             kwargs={
@@ -232,6 +234,18 @@ class DictationCaptureWorkerProcess:
 
     def _finish(
         self,
+        **kwargs,
+    ):
+        try:
+            self._finish_process(**kwargs)
+        finally:
+            self._finished.set()
+
+    def wait_finished(self, timeout_seconds):
+        return self._finished.wait(timeout=max(0.0, float(timeout_seconds)))
+
+    def _finish_process(
+        self,
         *,
         reason,
         graceful_timeout_seconds,
@@ -263,7 +277,12 @@ class DictationCaptureWorkerProcess:
                 except subprocess.TimeoutExpired:
                     killed = True
                     process.kill()
-                    returncode = process.wait()
+                    try:
+                        returncode = process.wait(
+                            timeout=max(0.1, float(terminate_timeout_seconds))
+                        )
+                    except subprocess.TimeoutExpired:
+                        returncode = process.poll()
         result = {
             "ok": bool(returncode == 0 and not forced),
             "pid": pid,

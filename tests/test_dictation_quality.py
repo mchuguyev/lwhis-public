@@ -28,6 +28,36 @@ from live_decode import LIVE_DECODE_GREEDY
 
 
 class DictationQualityTests(unittest.TestCase):
+    def test_silent_tail_metadata_does_not_reject_retained_speech(self):
+        from asr_audio_filter import trim_trailing_unsupported_segment, trailing_transcript_segment_trim_metadata
+        from tests.test_asr_segment_cleanup import supported_audio_with_silent_tail, transcript_with_bad_tail
+
+        audio = supported_audio_with_silent_tail()
+        for tail in ({"compression_ratio": 4.0}, {"end": 8.0}):
+            with self.subTest(tail=tail):
+                result = transcript_with_bad_tail(**tail)
+                trim = trim_trailing_unsupported_segment(result, audio=audio)
+                decision = dictation_result_keep_decision(
+                    result, text=trim.text, audio=audio,
+                    transcript_cleanup={"trailing_segment": trailing_transcript_segment_trim_metadata(trim)},
+                )
+                self.assertTrue(trim.trimmed)
+                self.assertTrue(decision.keep)
+
+    def test_segment_cleanup_does_not_bypass_bad_retained_metadata(self):
+        from asr_audio_filter import trim_trailing_unsupported_segment, trailing_transcript_segment_trim_metadata
+        from tests.test_asr_segment_cleanup import supported_audio_with_silent_tail, transcript_with_bad_tail
+
+        audio = supported_audio_with_silent_tail()
+        result = transcript_with_bad_tail()
+        result["segments"][0]["compression_ratio"] = 4.0
+        trim = trim_trailing_unsupported_segment(result, audio=audio)
+        decision = dictation_result_keep_decision(
+            result, text=trim.text, audio=audio,
+            transcript_cleanup={"trailing_segment": trailing_transcript_segment_trim_metadata(trim)},
+        )
+        self.assertFalse(decision.keep)
+
     def test_dictation_uses_low_latency_turbo_model(self):
         self.assertEqual(DICTATION_MODEL_KEY, "turbo")
 

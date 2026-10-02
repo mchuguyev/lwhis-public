@@ -60,13 +60,14 @@ if [[ ! -d venv ]]; then
   "$PYTHON_BIN" -m venv venv
 fi
 
-venv/bin/python -m pip install --upgrade pip
+venv/bin/python -m pip install --upgrade "pip==26.1.2"
 venv/bin/python -m pip install -r requirements.txt
+venv/bin/python -m pip install --no-deps --no-build-isolation --editable "$COMMON_ROOT"
 
-venv/bin/python - <<'PY'
+LWHIS_COMMON_ROOT="$COMMON_ROOT" venv/bin/python - <<'PY'
 import importlib
 
-for module in ("lwhis_common.asr_audio_filter", "numpy", "scipy", "sounddevice", "rumps", "mlx", "huggingface_hub", "PIL"):
+for module in ("asr_audio_filter", "lwhis_common.asr_audio_filter", "numpy", "scipy", "sounddevice", "rumps", "mlx", "huggingface_hub", "PIL"):
     importlib.import_module(module)
 print("Python dependency smoke: OK")
 PY

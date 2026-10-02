@@ -14,6 +14,7 @@ AUDIO_MODE_LABELS = {
     AUDIO_MODE_MUTE: "Mute",
 }
 DEFAULT_AUDIO_MODE = AUDIO_MODE_DUCK
+APPLE_SCRIPT_TIMEOUT_SECONDS = 2.0
 
 
 class VolumeUnavailable(RuntimeError):
@@ -44,7 +45,10 @@ class AppleScriptVolumeTarget:
                 capture_output=True,
                 check=True,
                 text=True,
+                timeout=APPLE_SCRIPT_TIMEOUT_SECONDS,
             )
+        except subprocess.TimeoutExpired as exc:
+            raise VolumeUnavailable(f"{self.name} AppleScript timed out") from exc
         except subprocess.CalledProcessError as exc:
             detail = _process_error_detail(exc)
             raise VolumeUnavailable(f"{self.name} AppleScript failed: {detail}") from exc
@@ -147,20 +151,23 @@ class AudioDucker:
             return False
         if self._original_volume is not None:
             return False
+        if self._state_path is not None and self._state_path.exists():
+            if not self.restore_pending_state():
+                return False
         try:
             original = self._controller.get_volume()
             target = self._target_for_mode(mode, original)
             if target == original:
                 return False
             self._write_state(original, target, mode, getattr(self._controller, "active_target_name", None))
-            self._controller.set_volume(target)
+            # A timed-out setter may already have changed the volume.
             self._original_volume = original
             self._target_volume = target
             self._mode = mode
+            self._controller.set_volume(target)
             self._note(f"[audio] {AUDIO_MODE_LABELS[mode]} using {getattr(self._controller, 'active_target_name', 'volume')}")
             return True
         except Exception as exc:
-            self._delete_state()
             self._note(f"[audio] duck failed: {exc}")
             return False
 
@@ -168,29 +175,33 @@ class AudioDucker:
         if self._original_volume is None:
             return False
         original = self._original_volume
-        self._original_volume = None
-        self._target_volume = None
-        self._mode = AUDIO_MODE_OFF
         try:
             self._controller.set_volume(original)
             self._delete_state()
+            self._original_volume = None
+            self._target_volume = None
+            self._mode = AUDIO_MODE_OFF
             return True
         except Exception as exc:
             self._note(f"[audio] restore failed: {exc}")
             return False
 
     def restore_pending_state(self):
+        if self._original_volume is not None:
+            return self.restore()
         if self._state_path is None or not self._state_path.exists():
             return False
         try:
             state = json.loads(self._state_path.read_text())
-            original = int(state["original_volume"])
+            original = _parse_volume(state["original_volume"], "saved")
             controller_name = state.get("controller")
             if controller_name and hasattr(self._controller, "select_target"):
-                self._controller.select_target(controller_name)
-            self._controller.set_volume(original)
-            self._delete_state()
-            return True
+                if not self._controller.select_target(controller_name):
+                    raise VolumeUnavailable(f"saved volume target unavailable: {controller_name}")
+            self._original_volume = original
+            self._target_volume = state.get("target_volume")
+            self._mode = state.get("mode", AUDIO_MODE_OFF)
+            return self.restore()
         except Exception as exc:
             self._note(f"[audio] pending restore failed: {exc}")
             return False

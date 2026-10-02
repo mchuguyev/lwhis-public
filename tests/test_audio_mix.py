@@ -37,6 +37,23 @@ class AudioMixTests(unittest.TestCase):
         np.testing.assert_allclose(first, np.array([0.1, 0.2], dtype=np.float32))
         np.testing.assert_allclose(second, np.array([0.3, 0.0, 0.0], dtype=np.float32))
 
+    def test_buffer_stats_distinguish_real_silence_from_padding(self):
+        buffer = MonoAudioBuffer()
+        buffer.extend(np.zeros(2, dtype=np.float32))
+        audio, available, filled = buffer.take_with_stats(4)
+        np.testing.assert_array_equal(audio, np.zeros(4, dtype=np.float32))
+        self.assertEqual((available, filled, buffer.samples), (2, 2, 0))
+
+    def test_buffer_stats_preserve_partial_chunks_and_zero_length_reads(self):
+        buffer = MonoAudioBuffer()
+        buffer.extend(np.array([0.1, 0.2, 0.3], dtype=np.float32))
+        empty, available, filled = buffer.take_with_stats(0)
+        self.assertEqual((empty.size, available, filled, buffer.samples), (0, 3, 0, 3))
+        first, available, filled = buffer.take_with_stats(1)
+        np.testing.assert_allclose(first, [0.1])
+        self.assertEqual((available, filled, buffer.samples), (3, 1, 2))
+        np.testing.assert_allclose(buffer.take(3), [0.2, 0.3, 0.0])
+
 
 if __name__ == "__main__":
     unittest.main()

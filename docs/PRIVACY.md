@@ -22,13 +22,27 @@ Settings, logs, locks, and audio-duck state live under:
 ~/Library/Application Support/LWhis Dictation/
 ```
 
-Debug dictation captures are off by default. If explicitly enabled, they live under:
+The app retains one latest processed dictation, with microphone audio and
+recognized text, so the text can be copied after a restart. It is saved locally
+in the background after the paste attempt:
 
 ```text
-~/Library/Caches/LWhis Dictation/Debug Dictations/
+~/Library/Application Support/LWhis Dictation/Last Dictation/last_dictation.zip
 ```
 
-Debug captures may include microphone audio and transcripts. Keep them local and do not commit them.
+The archive contains `audio.wav` and `metadata.json`. Each processed dictation
+replaces it, even when recognition fails (in that case the new audio is retained
+without a usable transcript). Cancelled and silent captures do not replace it.
+The archive is readable and writable only by the current user; it is not
+encrypted. Quit the app and delete the archive to remove the saved dictation.
+
+`Settings > Include Debug Details` is off by default and adds ASR results, audio
+metrics, decode options, and glossary terms to this same archive. It does not
+create additional recordings. Debug archives from older versions under
+`~/Library/Caches/LWhis Dictation/Debug Dictations/` are not imported or deleted
+automatically. They can be removed manually if no longer needed.
+
+Keep saved audio, transcripts, and diagnostic files local; do not commit them.
 
 ## Network
 

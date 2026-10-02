@@ -33,13 +33,21 @@ HUD_STATE_LISTENING = "listening"
 HUD_STATE_PROCESSING = "processing"
 HUD_STATE_RESTARTING = "restarting"
 HUD_STATE_LOADING = "loading"
+HUD_STATE_ERROR = "error"
 HUD_LABELS = {
     HUD_STATE_LISTENING: "🎙 Listening...",
     HUD_STATE_PROCESSING: "✍️ Transcribing...",
     HUD_STATE_RESTARTING: "🎙 Restarting...",
     HUD_STATE_LOADING: "🎙 Loading...",
+    HUD_STATE_ERROR: "Error: see menu",
 }
 HUD_STYLES = {
+    HUD_STATE_ERROR: {
+        "background": (0.48, 0.10, 0.12, 0.96),
+        "background_pulse": (0.60, 0.15, 0.17, 0.96),
+        "border": (0.92, 0.40, 0.42, 0.85),
+        "border_pulse": (1.00, 0.65, 0.65, 0.95),
+    },
     HUD_STATE_LISTENING: {
         "background": (0.08, 0.30, 0.44, 0.94),
         "background_pulse": (0.12, 0.42, 0.62, 0.96),
@@ -467,6 +475,9 @@ class DictationFeedback:
 
     def show_loading(self):
         self._request_state(HUD_STATE_LOADING)
+
+    def show_error(self):
+        self._request_state(HUD_STATE_ERROR)
 
     def hide_processing(self, *, complete=False, wait=False, timeout=HUD_HIDE_WAIT_SECONDS):
         return self._request_state(None, complete=complete, wait=wait, timeout=timeout)

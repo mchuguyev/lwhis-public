@@ -1,11 +1,42 @@
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
-from tools.check_shared_drift import check_common_files, check_shared_files
+from tools.check_shared_drift import (
+    check_common_files, check_shared_files, default_common_root, default_sibling_root,
+    main,
+)
 
 
 class CheckSharedDriftTests(unittest.TestCase):
+    def test_standalone_opt_in_preserves_strict_explicit_and_partial_checks(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("builtins.print"):
+            root = Path(tmp) / "dictation"
+            package = root / "lwhis_common"
+            package.mkdir(parents=True)
+            (package / "asr_audio_filter.py").touch()
+            args = ["--root", str(root), "--allow-missing-sibling"]
+            self.assertEqual(main(args), 0)
+            self.assertEqual(main(["--root", str(root)]), 1)
+            self.assertEqual(main(args + ["--sibling", str(Path(tmp) / "missing")]), 1)
+            (root.parent / "lwhis-live").mkdir()
+            self.assertEqual(main(args), 1)
+
+    def test_renamed_dictation_detects_own_common_package(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "lwhis-public"
+            (root / "lwhis_common").mkdir(parents=True)
+            self.assertEqual(default_common_root(root), root)
+            self.assertEqual(default_sibling_root(root), root.parent / "lwhis-live")
+
+    def test_live_detects_default_dictation_sibling(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "renamed-live"
+            root.mkdir()
+            self.assertEqual(default_common_root(root), root.parent / "lwhis")
+            self.assertEqual(default_sibling_root(root), root.parent / "lwhis")
+
     def test_matching_files_pass(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "left"

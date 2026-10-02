@@ -1,4 +1,6 @@
 import json
+import http.client
+import time
 import threading
 import unittest
 from unittest.mock import patch
@@ -7,7 +9,7 @@ from urllib import request
 import numpy as np
 
 from asr import TranscribeRequest
-from asr_client import ASRClient
+from asr_client import ASRClient, ASRClientError
 
 
 class FakeBackend:
@@ -37,6 +39,163 @@ class FakeBackend:
 
 
 class ASRServerTests(unittest.TestCase):
+    def _block_scheduler(self, scheduler):
+        entered, release = threading.Event(), threading.Event()
+
+        def block():
+            entered.set()
+            release.wait(3)
+
+        worker = threading.Thread(target=lambda: scheduler.submit("bulk", block))
+        worker.start()
+        self.assertTrue(entered.wait(1))
+        self.addCleanup(worker.join, 1)
+        self.addCleanup(scheduler.shutdown)
+        self.addCleanup(release.set)
+        return release, worker
+
+    def _wait_pending(self, scheduler, count):
+        deadline = time.monotonic() + 1
+        while scheduler.snapshot()["pending"] != count and time.monotonic() < deadline:
+            time.sleep(0.005)
+        self.assertEqual(scheduler.snapshot()["pending"], count)
+
+    def test_queued_http_request_times_out_without_backend_or_retry(self):
+        from asr_scheduler import ASRRequestScheduler
+        from asr_server import create_asr_http_server
+
+        scheduler = ASRRequestScheduler(queue_wait_seconds=0.1)
+        release, worker = self._block_scheduler(scheduler)
+        backend = FakeBackend()
+        request_obj = TranscribeRequest(audio=np.array([0.1], dtype=np.float32),
+                                        model_repo="repo", request_id="queue-timeout")
+        with _running_server(create_asr_http_server(backend=backend, scheduler=scheduler)) as endpoint:
+            client = ASRClient(endpoint)
+            self.addCleanup(client.close)
+            for _ in range(2):
+                with self.assertRaisesRegex(ASRClientError, "HTTP 504") as caught:
+                    client.transcribe(request_obj)
+                self.assertFalse(caught.exception.safe_to_fallback)
+            self.assertEqual(scheduler.snapshot()["pending"], 0)
+            release.set()
+            worker.join(1)
+        self.assertEqual(backend.calls, [])
+
+    def test_disconnected_waiting_http_request_is_cancelled(self):
+        from asr_scheduler import ASRRequestScheduler
+        from asr_server import create_asr_http_server
+        from asr_transport import request_to_payload
+
+        scheduler = ASRRequestScheduler()
+        release, worker = self._block_scheduler(scheduler)
+        backend = FakeBackend()
+        with _running_server(create_asr_http_server(backend=backend, scheduler=scheduler)) as endpoint:
+            connection = http.client.HTTPConnection(endpoint.removeprefix("http://"), timeout=1)
+            self.addCleanup(connection.close)
+            body = json.dumps(request_to_payload(TranscribeRequest(audio=[0.1], model_repo="repo")))
+            connection.request("POST", "/v1/transcribe", body, {"Content-Type": "application/json"})
+            self._wait_pending(scheduler, 1)
+            connection.close()
+            self._wait_pending(scheduler, 0)
+            release.set()
+            worker.join(1)
+        self.assertEqual(backend.calls, [])
+
+    def test_full_queue_returns_busy_without_backend(self):
+        from asr_scheduler import ASRRequestScheduler
+        from asr_server import create_asr_http_server
+
+        scheduler = ASRRequestScheduler(max_pending=1)
+        release, active = self._block_scheduler(scheduler)
+        pending = threading.Thread(target=lambda: scheduler.submit("bulk", lambda: None))
+        pending.start()
+        self._wait_pending(scheduler, 1)
+        backend = FakeBackend()
+        try:
+            with _running_server(create_asr_http_server(backend=backend, scheduler=scheduler)) as endpoint:
+                client = ASRClient(endpoint)
+                self.addCleanup(client.close)
+                with self.assertRaisesRegex(ASRClientError, "HTTP 503"):
+                    client.transcribe(TranscribeRequest(audio=[0.1], model_repo="repo", priority="high"))
+                release.set()
+                active.join(1)
+                pending.join(1)
+        finally:
+            release.set()
+            pending.join(1)
+        self.assertEqual(backend.calls, [])
+
+    def test_idle_unload_waits_for_inference_and_rechecks_last_use(self):
+        import asr_server
+
+        entered, release = threading.Event(), threading.Event()
+        unload_finished = threading.Event()
+        outcomes = []
+
+        def decode(*args, **kwargs):
+            entered.set()
+            release.wait(2)
+            return {"text": "hello"}
+
+        def mark_completed():
+            with asr_server._MODEL_CACHE_LOCK:
+                asr_server._MODEL_CACHE_LAST_USED_AT = 15.1
+
+        def idle_unload():
+            outcomes.append(asr_server._clear_idle_model_cache_if_stale(now=15.1))
+            unload_finished.set()
+
+        request_obj = TranscribeRequest(audio=[], model_repo="repo")
+        with patch.dict("os.environ", {"LWHIS_ASR_MODEL_IDLE_UNLOAD_SECONDS": "5"}), \
+                patch("asr_server._MODEL_CACHE_LAST_USED_AT", 10.0), \
+                patch("asr_server._MODEL_CACHE_IDLE_TIMER", None), \
+                patch("asr_server.asr.transcribe_in_process", side_effect=decode), \
+                patch("asr_server._clear_stale_model_cache_before_request"), \
+                patch("asr_server._clear_mlx_cache"), \
+                patch("asr_server._schedule_model_cache_idle_unload", side_effect=mark_completed), \
+                patch("asr_server._clear_backend_model_cache") as clear:
+            inference = threading.Thread(target=lambda: asr_server._transcribe_with_cache_cleanup(request_obj))
+            inference.start()
+            self.assertTrue(entered.wait(1))
+            timer = threading.Thread(target=idle_unload)
+            timer.start()
+            try:
+                self.assertFalse(unload_finished.wait(0.05))
+                clear.assert_not_called()
+            finally:
+                release.set()
+                inference.join(2)
+                timer.join(2)
+            self.assertEqual(outcomes, [False])
+            clear.assert_not_called()
+
+    def test_new_inference_cancels_pending_idle_timer(self):
+        import asr_server
+        from unittest.mock import Mock
+
+        timer = Mock()
+        with patch("asr_server._MODEL_CACHE_IDLE_TIMER", timer), \
+                patch("asr_server._clear_stale_model_cache_before_request"), \
+                patch("asr_server.asr.transcribe_in_process", return_value={}), \
+                patch("asr_server._clear_mlx_cache"), \
+                patch("asr_server._schedule_model_cache_idle_unload"):
+            asr_server._transcribe_with_cache_cleanup(TranscribeRequest(audio=[], model_repo="repo"))
+        timer.cancel.assert_called_once()
+
+    def test_duplicate_transcribe_requests_run_backend_once(self):
+        from asr_server import create_asr_http_server
+
+        backend = FakeBackend()
+        request_obj = TranscribeRequest(audio=np.array([0.1], dtype=np.float32),
+                                        model_repo="repo", request_id="retry-test")
+        with _running_server(create_asr_http_server(backend=backend)) as endpoint:
+            client = ASRClient(endpoint)
+            first = client.transcribe(request_obj)
+            second = client.transcribe(request_obj)
+            client.close()
+        self.assertEqual(first["text"], second["text"])
+        self.assertEqual(len(backend.calls), 1)
+
     def test_health_endpoint(self):
         from asr_server import create_asr_http_server
 
@@ -45,6 +204,7 @@ class ASRServerTests(unittest.TestCase):
                 payload = json.loads(response.read().decode("utf-8"))
 
         self.assertEqual(payload["status"], "ok")
+        self.assertEqual(payload["scheduler"]["pending"], 0)
 
     def test_model_state_endpoint_reports_loaded_backend_model(self):
         from asr_server import create_asr_http_server

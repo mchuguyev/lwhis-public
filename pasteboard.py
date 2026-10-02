@@ -256,6 +256,48 @@ def schedule_delayed_restore(delay_seconds, callback):
     return timer
 
 
+def pasteboard_change_count():
+    return int(_general_pasteboard().changeCount())
+
+
+class ClipboardRestoreController:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.pending = None
+
+    def original_snapshot(self, snapshot, change_count):
+        if self.pending is not None and self.pending[1] == change_count:
+            return self.pending[0]
+        return snapshot()
+
+    def claim(self, snapshot, change_count, *, read_count, restore, note):
+        receipt = (snapshot, change_count)
+        self.pending = receipt
+
+        def restore_if_owned():
+            with self.lock:
+                if self.pending is not receipt:
+                    return
+                self.pending = None
+                try:
+                    if read_count() != change_count:
+                        note("[insert] clipboard changed; restore skipped")
+                        return
+                    restored = restore(snapshot)
+                except Exception as exc:
+                    note(f"[insert] clipboard restore failed: {_as_text(exc)}")
+                    return
+                if restored:
+                    note("[insert] paste shortcut posted; clipboard restored")
+                else:
+                    note("[insert] paste shortcut posted; clipboard restore failed")
+
+        return restore_if_owned
+
+
+_CLIPBOARD_RESTORE = ClipboardRestoreController()
+
+
 def paste_completion_wait_seconds(text):
     length = len(str(text or ""))
     extra = (length / 1000.0) * PASTE_COMPLETION_WAIT_SECONDS_PER_1000_CHARS
@@ -274,6 +316,8 @@ def paste_text(
     restore_clipboard=restore_pasteboard_snapshot,
     wait_for_clipboard_restore=True,
     schedule_restore=schedule_delayed_restore,
+    clipboard_change_count=None,
+    restore_controller=None,
 ):
     def note(message):
         if log:
@@ -284,30 +328,29 @@ def paste_text(
         note("[insert] accessibility permission is missing; clipboard was not changed")
         return False
 
-    original_clipboard = snapshot_clipboard()
-    copied_new_text = False
-
-    def restore_original_clipboard():
-        try:
-            restored = restore_clipboard(original_clipboard)
-        except Exception as exc:
-            note(f"[insert] paste shortcut posted; clipboard restore failed: {_as_text(exc)}")
-            return
-        if restored:
-            note("[insert] paste shortcut posted; clipboard restored")
-        else:
-            note("[insert] paste shortcut posted; clipboard restore failed")
-
+    controller = restore_controller or _CLIPBOARD_RESTORE
+    read_count = clipboard_change_count or pasteboard_change_count
+    restore_original_clipboard = None
     try:
-        if not copy_text_to_clipboard(text, run, note):
-            return False
-        copied_new_text = True
-        sleep(CLIPBOARD_SETTLE_SECONDS)
-        if not post_paste_shortcut():
-            restore_clipboard(original_clipboard)
-            note("[insert] paste shortcut could not be posted; clipboard restored")
-            return False
-        note("[insert] paste shortcut posted")
+        with controller.lock:
+            original_clipboard = controller.original_snapshot(snapshot_clipboard, read_count())
+            if not copy_text_to_clipboard(text, run, note):
+                return False
+            copied_change_count = read_count()
+            restore_original_clipboard = controller.claim(
+                original_clipboard, copied_change_count, read_count=read_count,
+                restore=restore_clipboard, note=note,
+            )
+            sleep(CLIPBOARD_SETTLE_SECONDS)
+            if read_count() != copied_change_count:
+                restore_original_clipboard()
+                note("[insert] clipboard changed before paste; shortcut skipped")
+                return False
+            if not post_paste_shortcut():
+                restore_original_clipboard()
+                note("[insert] paste shortcut could not be posted; clipboard restore attempted")
+                return False
+            note("[insert] paste shortcut posted")
         restore_delay = paste_completion_wait_seconds(text)
         if wait_for_clipboard_restore:
             sleep(restore_delay)
@@ -316,7 +359,7 @@ def paste_text(
             schedule_restore(restore_delay, restore_original_clipboard)
         return True
     except Exception as exc:
-        if copied_new_text:
-            restore_clipboard(original_clipboard)
+        if restore_original_clipboard is not None:
+            restore_original_clipboard()
         note(f"[insert] paste failed; clipboard restore attempted: {_as_text(exc)}")
         return False

@@ -7,6 +7,7 @@ from asr_result_filter import (
     ASR_AUDIO_PROFILE_DICTATION,
     has_sufficient_speech_activity,
     should_keep_result as should_keep_asr_result,
+    result_after_segment_trim,
 )
 from asr_audio_filter import prepare_audio_for_asr, trim_to_speech_activity
 from dictation_language import DICTATION_LANGUAGE_ENGLISH, dictation_asr_language
@@ -98,6 +99,9 @@ def dictation_result_keep_decision(
     allowed_languages=None,
     transcript_cleanup=None,
 ):
+    result = result_after_segment_trim(
+        result, (transcript_cleanup or {}).get("trailing_segment"), text=text,
+    )
     if should_keep_asr_result(
         result,
         text=text,

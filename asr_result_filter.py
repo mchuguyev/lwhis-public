@@ -33,6 +33,7 @@ from asr_audio_filter import (
     is_silent_audio,
     normalize_transcript_text,
     should_keep_result,
+    result_after_segment_trim,
     should_keep_text,
     speech_activity_ratio,
     speech_activity_seconds,

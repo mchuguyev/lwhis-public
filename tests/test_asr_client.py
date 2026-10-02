@@ -106,6 +106,9 @@ class ASRClientTests(unittest.TestCase):
                 self.fail_request = fail_request
                 self.closed = False
 
+            def connect(self):
+                pass
+
             def request(self, *args, **kwargs):
                 if self.fail_request:
                     raise OSError("dropped")
@@ -121,7 +124,8 @@ class ASRClientTests(unittest.TestCase):
             created.append(connection)
             return connection
 
-        with patch("asr_client.http_client.HTTPConnection", side_effect=make_connection):
+        with patch("asr_client.http_client.HTTPConnection", side_effect=make_connection), \
+                patch.object(ASRClient, "_server_supports_request_deduplication", return_value=True):
             result = ASRClient("http://127.0.0.1:1").transcribe(
                 TranscribeRequest(audio="/tmp/audio.wav", model_repo="repo")
             )
@@ -129,6 +133,53 @@ class ASRClientTests(unittest.TestCase):
         self.assertEqual(result["text"], "hello")
         self.assertEqual(len(created), 2)
         self.assertTrue(created[0].closed)
+
+    def test_lost_response_is_not_replayed_to_legacy_server(self):
+        from asr_client import ASRClient, ASRClientError
+        from unittest.mock import Mock
+        from http.client import RemoteDisconnected
+
+        connection = Mock()
+        connection.getresponse.side_effect = RemoteDisconnected("lost response")
+        client = ASRClient()
+        with patch.object(client, "_new_connection", return_value=connection), \
+                patch.object(client, "_server_supports_request_deduplication", return_value=False):
+            with self.assertRaises(ASRClientError) as raised:
+                client.transcribe(TranscribeRequest(audio=[], model_repo="repo"))
+        connection.request.assert_called_once()
+        self.assertFalse(raised.exception.safe_to_fallback)
+
+    def test_retry_preserves_request_id_after_lost_response(self):
+        from asr_client import ASRClient
+        from unittest.mock import Mock
+        from http.client import RemoteDisconnected
+
+        first, second = Mock(), Mock()
+        first.getresponse.side_effect = RemoteDisconnected("lost response")
+        second.getresponse.return_value.status = 200
+        second.getresponse.return_value.will_close = True
+        second.getresponse.return_value.read.return_value = json.dumps(result_to_payload({"text": "hello"})).encode()
+        client = ASRClient()
+        with patch.object(client, "_new_connection", side_effect=[first, second]), \
+                patch.object(client, "_server_supports_request_deduplication", return_value=True):
+            client.transcribe(TranscribeRequest(audio=[], model_repo="repo"))
+        self.assertEqual(first.request.call_args.kwargs["body"], second.request.call_args.kwargs["body"])
+        self.assertTrue(request_from_binary_payload(first.request.call_args.kwargs["body"]).request_id)
+
+    def test_refused_retry_cannot_fallback_after_an_accepted_request(self):
+        from asr_client import ASRClient, ASRClientError
+        from unittest.mock import Mock
+        from http.client import RemoteDisconnected
+
+        first, second = Mock(), Mock()
+        first.getresponse.side_effect = RemoteDisconnected("lost response")
+        second.connect.side_effect = ConnectionRefusedError("refused")
+        client = ASRClient()
+        with patch.object(client, "_new_connection", side_effect=[first, second]), \
+                patch.object(client, "_server_supports_request_deduplication", return_value=True):
+            with self.assertRaises(ASRClientError) as raised:
+                client.transcribe(TranscribeRequest(audio=[], model_repo="repo"))
+        self.assertFalse(raised.exception.safe_to_fallback)
 
     def test_client_closes_model_state_http_error_response(self):
         from asr_client import ASRClient, ASRClientError

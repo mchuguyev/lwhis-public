@@ -24,6 +24,7 @@ DEFAULT_SHARED_FILES = [
     "live_decode.py",
     "live_models.py",
     "main_thread_callbacks.py",
+    "requirements-constraints.txt",
     "whisper_backend.py",
     "window_state.py",
 ]
@@ -34,15 +35,13 @@ DEFAULT_COMMON_FILES = [
 
 
 def default_sibling_root(root: Path) -> Path:
-    if root.name == "lwhis":
+    if (root / "lwhis_common").is_dir() or (root / "asr_server.py").is_file():
         return root.parent / "lwhis-live"
-    if root.name == "lwhis-live":
-        return root.parent / "lwhis"
-    return root.parent / "lwhis-live"
+    return root.parent / "lwhis"
 
 
 def default_common_root(root: Path) -> Path:
-    if root.name == "lwhis":
+    if (root / "lwhis_common").is_dir():
         return root
     return root.parent / "lwhis"
 
@@ -86,18 +85,22 @@ def main(argv=None):
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--sibling", type=Path)
     parser.add_argument("--common", type=Path)
+    parser.add_argument("--allow-missing-sibling", action="store_true",
+                        help="Skip sibling comparison for a standalone source checkout")
     args = parser.parse_args(argv)
 
     root = args.root.resolve()
     sibling = (args.sibling or default_sibling_root(root)).resolve()
     common = resolve_common_root(root, args.common).resolve()
-    problems = check_shared_files(root, sibling)
+    standalone = args.allow_missing_sibling and not sibling.exists() and args.sibling is None
+    problems = [] if standalone else check_shared_files(root, sibling)
     problems.extend(check_common_files(common))
     if problems:
         for problem in problems:
             print(problem)
         return 1
-    print("Shared files are in sync.")
+    print("Shared package is present; sibling comparison skipped (standalone checkout)."
+          if standalone else "Shared files are in sync.")
     return 0
 
 

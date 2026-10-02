@@ -60,6 +60,8 @@ __all__ = (
     "speech_activity_seconds",
     "speech_activity_supports_transcript_text",
     "trailing_transcript_segment_trim_metadata",
+    "result_after_segment_trim",
+    "filter_unsupported_transcript_segments",
     "repeated_transcript_tail_trim_metadata",
     "trim_trailing_unsupported_segment",
     "trim_repeated_transcript_tail",
@@ -93,31 +95,6 @@ _REPEATED_TRANSCRIPT_SENTENCE_RE = re.compile(
     r"\s*[^.!?\u2026]+(?:[.!?\u2026]+|$)",
     re.UNICODE,
 )
-
-_ARTIFACT_PUNCT_RE = re.compile(r"[^\w\s]+", re.UNICODE)
-_ARTIFACT_MAX_WORDS = 16
-_SUBTITLE_ARTIFACT_PREFIXES = (
-    "subtitle by",
-    "subtitles by",
-    "caption by",
-    "captions by",
-    "captioned by",
-    "subtitling by",
-)
-_VIDEO_CLOSING_PREFIXES = ("thank you for watching", "thanks for watching")
-_VIDEO_ARTIFACT_PREFIXES = ("see you in the next video", "see you next video")
-_RU_SUBTITLE_PREFIX = "\u0441\u0443\u0431\u0442\u0438\u0442\u0440"
-_RU_CONTINUED_PREFIX = "\u043f\u0440\u043e\u0434\u043e\u043b\u0436\u0435\u043d\u0438"
-_RU_CONTINUED_MARKER = "\u0441\u043b\u0435\u0434\u0443\u0435\u0442"
-_RU_CREDIT_MARKERS = (
-    "\u0441\u0434\u0435\u043b\u0430\u043b",
-    "\u0441\u0434\u0435\u043b\u0430\u043b\u0430",
-    "\u0441\u0434\u0435\u043b\u0430\u043d\u043e",
-    "\u0430\u0432\u0442\u043e\u0440",
-    "\u043f\u043e\u0434\u0433\u043e\u0442\u043e\u0432\u0438\u043b",
-    "\u043f\u043e\u0434\u0433\u043e\u0442\u043e\u0432\u0438\u043b\u0430",
-)
-
 
 @dataclass(frozen=True)
 class ASRAudioQualityProfile:
@@ -178,6 +155,7 @@ class TrailingTranscriptSegmentTrimResult:
     end: int | None = None
     segment_text: str = ""
     reason: str = ""
+    removed_segment_indices: tuple[int, ...] = ()
 
 
 _PROFILE_CONFIGS = {
@@ -240,39 +218,9 @@ def normalize_transcript_text(text):
     return clean.strip(".,!?\u2026:; ")
 
 
-def _artifact_normalize(text):
-    value = _ARTIFACT_PUNCT_RE.sub(" ", str(text or "").casefold())
-    return " ".join(value.split())
-
-
-def _starts_with_phrase(value, phrase):
-    return value == phrase or value.startswith(f"{phrase} ")
-
-
-def _starts_with_any_phrase(value, phrases):
-    return any(_starts_with_phrase(value, phrase) for phrase in phrases)
-
-
 def is_standalone_subtitle_artifact(text):
-    normalized = _artifact_normalize(text)
-    if not normalized:
-        return False
-    words = normalized.split()
-    if len(words) > _ARTIFACT_MAX_WORDS:
-        return False
-    if _starts_with_any_phrase(normalized, _SUBTITLE_ARTIFACT_PREFIXES):
-        return True
-    if "amara org" in normalized and len(words) <= 12:
-        return True
-    if _starts_with_any_phrase(normalized, _VIDEO_CLOSING_PREFIXES):
-        return True
-    if _starts_with_any_phrase(normalized, _VIDEO_ARTIFACT_PREFIXES):
-        return True
-    if _starts_with_phrase(normalized, "to be continued"):
-        return True
-    if normalized.startswith(_RU_SUBTITLE_PREFIX):
-        return len(words) <= 6 or any(marker in normalized for marker in _RU_CREDIT_MARKERS)
-    return normalized.startswith(_RU_CONTINUED_PREFIX) and _RU_CONTINUED_MARKER in normalized
+    """Deprecated compatibility API: text alone cannot establish hallucination."""
+    return False
 
 
 @lru_cache(maxsize=8)
@@ -664,8 +612,6 @@ def should_keep_text(text):
     clean = (text or "").strip()
     if not clean:
         return False
-    if is_standalone_subtitle_artifact(clean):
-        return False
     return clean.upper() not in {"[SILENCE]", "[BLANK_AUDIO]"}
 
 
@@ -689,16 +635,16 @@ def _sentence_units(text):
     for match in _REPEATED_TRANSCRIPT_SENTENCE_RE.finditer(text or ""):
         raw = match.group(0)
         normalized, words, _compact_chars = _normalized_tail_unit(raw)
-        if normalized:
-            units.append(
-                {
-                    "start": match.start(),
-                    "end": match.end(),
-                    "raw": raw,
-                    "normalized": normalized,
-                    "words": words,
-                }
-            )
+        # Ineligible sentences still separate runs and define the real text tail.
+        units.append(
+            {
+                "start": match.start(),
+                "end": match.end(),
+                "raw": raw,
+                "normalized": normalized,
+                "words": words,
+            }
+        )
     return units
 
 
@@ -707,6 +653,8 @@ def _trim_repeated_sentence_tail(text, *, min_repeats):
     if not units:
         return None
     last = units[-1]
+    if not last["normalized"]:
+        return None
     count = 1
     index = len(units) - 2
     while index >= 0 and units[index]["normalized"] == last["normalized"]:
@@ -884,8 +832,6 @@ def _text_without_trailing_segment(text, segment_text):
     if suffix.strip():
         return None, None, None
     clean = candidate[:start].rstrip()
-    if not clean:
-        return None, None, None
     return clean, start, trimmed_end
 
 
@@ -900,12 +846,17 @@ def _segment_speech_activity_status(
         return None
     start = _safe_float((segment or {}).get("start"))
     end = _safe_float((segment or {}).get("end"))
-    if start is None or end is None or end <= start:
+    if start is None or end is None or not np.isfinite(start) or not np.isfinite(end) or end < start or start < 0:
         return None
     arr = np.asarray(audio, dtype=np.float32).reshape(-1)
     rate = _sample_rate_float(sample_rate)
-    if arr.size == 0 or rate <= 0.0:
+    if rate <= 0.0:
+        return None
+    if arr.size == 0:
         return "unsupported"
+    if end == start:
+        # Collapsed timestamps are only rejected when their neighborhood is silent.
+        start, end = max(0.0, start - 0.12), end + 0.12
     start_sample = max(0, int(start * rate))
     end_sample = min(arr.size, int(end * rate))
     if end_sample <= start_sample:
@@ -943,32 +894,39 @@ def trim_trailing_unsupported_segment(
     value = str(text if text is not None else result.get("text", "") or "")
     segments = result.get("segments") or []
     text_segments = [
-        segment
-        for segment in segments
+        (index, segment)
+        for index, segment in enumerate(segments)
         if str((segment or {}).get("text", "")).strip()
     ]
     if not value.strip() or not text_segments:
         return TrailingTranscriptSegmentTrimResult(value, False)
-    trailing = text_segments[-1]
-    segment_text = str(trailing.get("text", "") or "").strip()
-    clean, start, end = _text_without_trailing_segment(value, segment_text)
-    if clean is None:
-        return TrailingTranscriptSegmentTrimResult(value, False)
-    speech_status = _segment_speech_activity_status(
-        trailing,
-        audio,
-        sample_rate=sample_rate,
-        profile=profile,
-    )
-    if speech_status != "unsupported":
+    clean = value
+    removed = []
+    removed_text = []
+    start = None
+    for trailing_index, trailing in reversed(text_segments):
+        segment_text = str(trailing.get("text", "") or "").strip()
+        candidate, candidate_start, _ = _text_without_trailing_segment(clean, segment_text)
+        if candidate is None:
+            break
+        speech_status = _segment_speech_activity_status(
+            trailing, audio, sample_rate=sample_rate, profile=profile,
+        )
+        if speech_status != "unsupported":
+            break
+        clean, start = candidate, candidate_start
+        removed.append(trailing_index)
+        removed_text.append(segment_text)
+    if not removed:
         return TrailingTranscriptSegmentTrimResult(value, False)
     return TrailingTranscriptSegmentTrimResult(
         text=clean,
         trimmed=True,
         start=start,
-        end=end,
-        segment_text=segment_text,
+        end=len(value.rstrip()),
+        segment_text=" ".join(reversed(removed_text)),
         reason="unsupported_trailing_segment",
+        removed_segment_indices=tuple(reversed(removed)),
     )
 
 
@@ -979,7 +937,59 @@ def trailing_transcript_segment_trim_metadata(result):
         "end": getattr(result, "end", None),
         "segment_text": str(getattr(result, "segment_text", "") or ""),
         "reason": str(getattr(result, "reason", "") or ""),
+        "removed_segment_indices": list(getattr(result, "removed_segment_indices", ())),
     }
+
+
+def result_after_segment_trim(result, trim_metadata, *, text=None):
+    """Keep the result text and retained segment metadata in agreement."""
+    clean = dict(result or {})
+    if text is not None:
+        clean["text"] = text
+    metadata = trim_metadata or {}
+    if metadata.get("trimmed"):
+        removed = set(metadata.get("removed_segment_indices") or ())
+        clean["segments"] = [segment for index, segment in enumerate(clean.get("segments") or [])
+                             if index not in removed]
+    return clean
+
+
+def filter_unsupported_transcript_segments(
+    result, *, audio=None, sample_rate=16000, profile=DEFAULT_ASR_AUDIO_PROFILE,
+):
+    """Remove silent segments only when their text can be mapped without ambiguity."""
+    result = result or {}
+    segments = result.get("segments") or []
+    removed = {index for index, segment in enumerate(segments)
+               if str((segment or {}).get("text", "")).strip()
+               and _segment_speech_activity_status(segment, audio, sample_rate=sample_rate, profile=profile) == "unsupported"}
+    if not removed:
+        return result
+    value = str(result.get("text") or "")
+    spans = []
+    cursor = 0
+    for index, segment in enumerate(segments):
+        text = str((segment or {}).get("text", "")).strip()
+        if not text:
+            continue
+        start = value.find(text, cursor)
+        if start < 0 or value[cursor:start].strip():
+            # Preserve an unaligned aggregate transcript rather than lose unmapped text.
+            return result
+        spans.append((index, start, start + len(text)))
+        cursor = start + len(text)
+    if value[cursor:].strip():
+        return result
+    for index, start, end in reversed(spans):
+        if index in removed:
+            value = value[:start] + value[end:]
+    clean = result_after_segment_trim(
+        result, {"trimmed": True, "removed_segment_indices": removed},
+        text=re.sub(r"\s{2,}", " ", value).strip(),
+    )
+    clean["_segment_cleanup"] = {"removed_segment_indices": sorted(removed),
+                                 "reason": "unsupported_audio"}
+    return clean
 
 
 def _has_pathological_compression(segments):

@@ -178,16 +178,16 @@ class ASRAudioFilterTests(unittest.TestCase):
         self.assertFalse(result.should_transcribe)
         self.assertEqual(result.reason, "silent audio")
 
-    def test_detects_standalone_subtitle_artifacts(self):
-        self.assertTrue(is_standalone_subtitle_artifact("Subtitles by the Amara.org community"))
-        self.assertTrue(is_standalone_subtitle_artifact("Thank you for watching, and see you in the next video!"))
-        self.assertTrue(is_standalone_subtitle_artifact("To be continued..."))
+    def test_text_alone_does_not_establish_a_subtitle_artifact(self):
+        self.assertFalse(is_standalone_subtitle_artifact("Subtitles by the Amara.org community"))
+        self.assertFalse(is_standalone_subtitle_artifact("Thank you for watching, and see you in the next video!"))
+        self.assertFalse(is_standalone_subtitle_artifact("To be continued..."))
 
     def test_keeps_normal_sentences_with_artifact_words(self):
         self.assertFalse(is_standalone_subtitle_artifact("We need subtitles by Friday for the demo."))
         self.assertFalse(is_standalone_subtitle_artifact("He said thank you for watching and then moved on."))
         self.assertTrue(should_keep_result({"text": "We need subtitles by Friday for the demo."}))
-        self.assertFalse(should_keep_result({"text": "Subtitles by the Amara.org community"}))
+        self.assertTrue(should_keep_result({"text": "Subtitles by the Amara.org community"}))
 
     def test_trim_trailing_unsupported_segment_removes_silent_tail(self):
         audio = speech_band_audio(3.0, total_seconds=4.0)

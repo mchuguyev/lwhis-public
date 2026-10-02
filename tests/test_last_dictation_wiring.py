@@ -1,0 +1,145 @@
+import time
+from types import MethodType, SimpleNamespace
+import unittest
+from unittest.mock import Mock
+
+from tests import test_dictation_session
+from tests.test_dictation_session import app_method
+
+
+class LastDictationWiringTests(unittest.TestCase):
+    def test_save_runs_after_paste_and_preserves_text_when_paste_fails(self):
+        for inserted in (True, False):
+            with self.subTest(inserted=inserted):
+                app, scope = test_dictation_session.DictationSessionTests()._processing_app(
+                    lambda _: {"text": "Recognized words.", "language": "en"},
+                )
+                events = []
+                app._insert = Mock(side_effect=lambda _: events.append("paste") or inserted)
+                app._save_last_dictation = Mock(side_effect=lambda **_: events.append("save"))
+                token = app._dictation_session.start_capture()
+                app_method("_transcribe", scope)(app, session_token=token)
+                self.assertEqual(events, ["paste", "save"])
+                saved = app._save_last_dictation.call_args.kwargs
+                self.assertEqual(saved["text"], "Recognized words.")
+                self.assertEqual(saved["kept"], inserted)
+
+    def test_asr_failure_saves_audio_without_reusing_previous_text(self):
+        app, scope = test_dictation_session.DictationSessionTests()._processing_app(
+            Mock(side_effect=RuntimeError("ASR unavailable")),
+        )
+        token = app._dictation_session.start_capture()
+        app_method("_transcribe", scope)(app, session_token=token)
+        saved = app._save_last_dictation.call_args.kwargs
+        self.assertEqual(saved["text"], "")
+        self.assertGreater(len(saved["audio"]), 0)
+        self.assertIn("ASR unavailable", saved["error"])
+
+    def test_silent_capture_does_not_replace_last_dictation(self):
+        app, scope = test_dictation_session.DictationSessionTests()._processing_app(Mock())
+        app._frames = [scope["np"].zeros((16000, 1), dtype="float32")]
+        token = app._dictation_session.start_capture()
+        app_method("_transcribe", scope)(app, session_token=token)
+        app._save_last_dictation.assert_not_called()
+
+    def save_last(self, app):
+        app_method("_save_last_dictation", {"SAMPLE_RATE": 16000})(
+            app, audio=[0.1] * 16000, asr_audio_metrics={}, audio_trim={},
+            transcribe_kwargs={}, result={}, raw_text="Raw", text="Final",
+            transcript_cleanup={}, glossary_corrections={}, kept=True, error=None,
+            decode_label="test", language_mode="en", model_key="turbo", fallback_metadata={},
+        )
+
+    def test_normal_save_skips_debug_work_and_schedules_without_flushing(self):
+        app = SimpleNamespace(
+            _dictation_debug_capture=False, _last_dictation_store=Mock(),
+            _last_dictation_debug_metadata=Mock(), _log=Mock(), _report_dictation_issue=Mock(),
+        )
+        self.save_last(app)
+        self.assertEqual(app._last_dictation_text, "Final")
+        app._last_dictation_debug_metadata.assert_not_called()
+        app._last_dictation_store.flush.assert_not_called()
+        metadata = app._last_dictation_store.save_async.call_args.kwargs["metadata"]
+        self.assertEqual(set(metadata), {
+            "model_key", "language_mode", "duration_seconds", "kept_result", "error",
+        })
+
+    def test_debug_metadata_failure_does_not_prevent_recovery_record(self):
+        app = SimpleNamespace(
+            _dictation_debug_capture=True, _last_dictation_store=Mock(),
+            _last_dictation_debug_metadata=Mock(side_effect=RuntimeError("backend metadata failed")),
+            _log=Mock(), _report_dictation_issue=Mock(),
+        )
+        self.save_last(app)
+        app._last_dictation_store.save_async.assert_called_once()
+        app._report_dictation_issue.assert_not_called()
+
+    def test_cannot_schedule_save_keeps_in_memory_text_and_reports_menu_issue(self):
+        app = SimpleNamespace(
+            _dictation_debug_capture=False,
+            _last_dictation_store=SimpleNamespace(save_async=Mock(side_effect=RuntimeError("closed"))),
+            _log=Mock(), _report_dictation_issue=Mock(),
+        )
+        self.save_last(app)
+        self.assertEqual(app._last_dictation_text, "Final")
+        app._report_dictation_issue.assert_called_once_with("Last Dictation not saved", "closed", show_hud=False)
+
+
+class MenuItem:
+    def __init__(self, title, callback=None):
+        self.title = title
+        self.callback = callback
+        self.children = []
+
+    def add(self, item):
+        self.children.append(item)
+
+    def set_callback(self, callback):
+        self.callback = callback
+
+
+class DictationMenuLayoutTests(unittest.TestCase):
+    def make_app(self, text):
+        scope = {
+            "rumps": SimpleNamespace(MenuItem=MenuItem, separator=None),
+            "AUDIO_MODES": ["duck"], "AUDIO_MODE_LABELS": {"duck": "Duck"},
+            "dictation_model_label": lambda _: "Turbo", "DICTATION_MODEL_CHOICES": ["turbo"],
+        }
+        app = SimpleNamespace(
+            _last_dictation_text=text, _dictation_input_name=lambda _: "Default",
+            _audio_mode="duck", _dictation_input_index=None, _dictation_model_key="turbo",
+            _dictation_debug_capture=False,
+        )
+        for name in ("_on_copy_last_dictation", "_on_shortcuts_help", "_on_paste_permission",
+                     "_on_restart", "_on_quit", "_on_audio_mode_select", "_on_dictation_debug_toggle",
+                     "_on_dictation_debug_reveal", "_on_dictation_input_select", "_on_dictation_model_select"):
+            setattr(app, name, Mock())
+        for name in ("_make_menu_items", "_make_submenu", "_make_dictation_menu",
+                     "_make_model_submenu", "_make_input_submenu", "_make_issue_menu"):
+            setattr(app, name, MethodType(app_method(name, scope), app))
+        return app
+
+    def test_copy_is_only_item_in_its_group_and_settings_are_below(self):
+        app = self.make_app("Restored text")
+        items = app._make_menu_items(devices=[])
+        index = items.index(app._copy_last_item)
+        self.assertIsNone(items[index - 1])
+        self.assertIsNone(items[index + 1])
+        self.assertTrue(items[index + 2].title.endswith("Settings"))
+        self.assertTrue(any("Model:" in item.title for item in items[index + 2].children if item))
+        self.assertIs(app._copy_last_item.callback, app._on_copy_last_dictation)
+
+    def test_copy_is_disabled_when_no_text_and_enabled_after_dictation(self):
+        app = self.make_app("")
+        app._make_menu_items(devices=[])
+        self.assertIsNone(app._copy_last_item.callback)
+        app._last_dictation_text = "New text"
+        app._issue_until = None
+        app._last_issue = None
+        app._recording = app._processing = app._shutdown_requested = False
+        app_method("_poll_feedback_state", {"time": time})(app)
+        self.assertIs(app._copy_last_item.callback, app._on_copy_last_dictation)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -11,7 +11,7 @@ class DictationRestartWiringTests(unittest.TestCase):
         source = (ROOT / "dictation_app.py").read_text()
 
         restart_index = source.index('rumps.MenuItem("🔄 Restart LWhis", callback=self._on_restart)')
-        quit_index = source.index('rumps.MenuItem("⏻ Quit", callback=lambda _: rumps.quit_application())')
+        quit_index = source.index('rumps.MenuItem("⏻ Quit", callback=self._on_quit)')
         self.assertLess(restart_index, quit_index)
 
     def test_menu_exposes_model_picker_and_shortcuts_help(self):
@@ -120,7 +120,7 @@ class DictationRestartWiringTests(unittest.TestCase):
         accessibility_index = source.index(
             'rumps.MenuItem("🔐 Accessibility Permission", callback=self._on_paste_permission)'
         )
-        self.assertLess(dictation_menu_index, copy_index)
+        self.assertLess(copy_index, dictation_menu_index)
         self.assertLess(copy_index, accessibility_index)
         self.assertIn("self._last_dictation_text = text", source)
         self.assertIn("copy_text_to_clipboard(", source)

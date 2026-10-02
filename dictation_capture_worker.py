@@ -35,14 +35,17 @@ def _json_safe(value):
 
 def _start_stop_listener(stop_event):
     def read_commands():
-        for line in sys.stdin:
-            try:
-                command = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if command.get("type") == "stop":
-                stop_event.set()
-                return
+        try:
+            for line in sys.stdin:
+                try:
+                    command = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(command, dict) and command.get("type") == "stop":
+                    return
+        finally:
+            # EOF means the parent exited or closed the capture session.
+            stop_event.set()
 
     thread = threading.Thread(
         target=read_commands,

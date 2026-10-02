@@ -23,6 +23,9 @@ scripts/setup_local_app.sh
 
 It bootstraps dependencies, runs tests, builds the app, runs the public audit,
 and launches the generated app bundle.
+The companion Live checkout is optional. Verification skips the shared-file
+comparison only when the default sibling is absent; an existing incomplete or
+diverged checkout still fails verification.
 
 If you need the individual steps, run them as described below.
 

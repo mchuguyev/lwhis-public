@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import os
 import time
+import uuid
+from dataclasses import replace
 from http import client as http_client
 from urllib import error, parse, request
 
@@ -24,7 +26,9 @@ DEFAULT_ASR_REQUEST_TIMEOUT_SECONDS = 900.0
 
 
 class ASRClientError(RuntimeError):
-    pass
+    def __init__(self, message, *, safe_to_fallback=False):
+        super().__init__(message)
+        self.safe_to_fallback = bool(safe_to_fallback)
 
 
 class ASRClient:
@@ -56,6 +60,8 @@ class ASRClient:
                 pass
 
     def transcribe(self, transcribe_request):
+        if not transcribe_request.request_id:
+            transcribe_request = replace(transcribe_request, request_id=uuid.uuid4().hex)
         encode_started = time.perf_counter()
         if self.transport_mode == ASR_TRANSPORT_BINARY:
             payload = request_to_binary_payload(transcribe_request)
@@ -71,9 +77,9 @@ class ASRClient:
                 payload,
                 {"Content-Type": content_type},
             )
-        except (OSError, http_client.HTTPException) as exc:
+        except ASRClientError:
             self.close()
-            raise ASRClientError(f"ASR server unavailable: {exc}") from exc
+            raise
         request_seconds = time.perf_counter() - request_started
 
         if status < 200 or status >= 300:
@@ -112,12 +118,23 @@ class ASRClient:
 
     def _post_bytes(self, path, payload, headers):
         last_error = None
+        safe_to_fallback = False
+        may_have_been_submitted = False
         for attempt in range(2):
             connection = self._connection
             if connection is None:
-                connection = self._new_connection()
+                try:
+                    connection = self._new_connection()
+                    connection.connect()
+                except (OSError, http_client.HTTPException) as exc:
+                    last_error = exc
+                    safe_to_fallback = not may_have_been_submitted
+                    if connection is not None:
+                        connection.close()
+                    continue
                 self._connection = connection
             try:
+                may_have_been_submitted = True
                 connection.request(
                     "POST",
                     self._request_path(path),
@@ -134,10 +151,23 @@ class ASRClient:
                 return status, body_bytes
             except (OSError, http_client.HTTPException) as exc:
                 last_error = exc
+                safe_to_fallback = False
                 self.close()
-                if attempt:
+                # A lost response does not mean the server stopped computing.
+                if attempt or not self._server_supports_request_deduplication():
                     break
-        raise last_error or OSError("ASR request failed")
+        raise ASRClientError(
+            f"ASR server request failed: {last_error}",
+            safe_to_fallback=safe_to_fallback,
+        ) from last_error
+
+    def _server_supports_request_deduplication(self):
+        try:
+            with request.urlopen(f"{self.endpoint}/health", timeout=min(self.timeout, 1.0)) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            return isinstance(payload, dict) and payload.get("request_deduplication") is True
+        except (OSError, ValueError):
+            return False
 
     def model_state(self):
         try:

@@ -36,6 +36,13 @@ def resolve_server_root(app_dir=None):
     env_root = os.environ.get("LWHIS_ASR_SERVER_ROOT")
     if env_root:
         return Path(env_root).expanduser().resolve()
+    if (app_dir / "asr_server.py").is_file():
+        return app_dir
+    common_root = os.environ.get("LWHIS_COMMON_ROOT")
+    if common_root:
+        candidate = Path(common_root).expanduser().resolve()
+        if (candidate / "asr_server.py").is_file():
+            return candidate
     sibling = app_dir.parent / "lwhis"
     if sibling != app_dir and (sibling / "asr_server.py").exists():
         return sibling
@@ -115,28 +122,30 @@ def asr_server_python_executable(*, executable=None):
     )
 
 
-def asr_server_launch_spec(*, executable=None):
+def asr_server_launch_spec(*, executable=None, server_root=None):
+    # Native helpers reset cwd to their product; a script path also sets sys.path[0].
+    server_script = str(Path(server_root or resolve_server_root()).resolve() / "asr_server.py")
     env_helper = os.environ.get("LWHIS_ASR_SERVER_HELPER")
     if env_helper:
         return {
-            "args": [ASR_SERVER_PROCESS_NAME, "-m", "asr_server"],
+            "args": [ASR_SERVER_PROCESS_NAME, server_script],
             "executable": str(Path(env_helper).expanduser()),
         }
     helper_app = bundled_helper_app(ASR_SERVER_PROCESS_NAME, executable=executable)
     if helper_app:
         return {
-            "args": [OPEN_COMMAND, "-n", "-W", "-g", "-j", helper_app, "--args", "-m", "asr_server"],
+            "args": [OPEN_COMMAND, "-n", "-W", "-g", "-j", helper_app, "--args", server_script],
             "executable": None,
         }
     return {
-        "args": [ASR_SERVER_PROCESS_NAME, "-m", "asr_server"],
+        "args": [ASR_SERVER_PROCESS_NAME, server_script],
         "executable": asr_server_python_executable(executable=executable),
     }
 
 
 def start_asr_server_process():
     server_root = resolve_server_root()
-    launch_spec = asr_server_launch_spec()
+    launch_spec = asr_server_launch_spec(server_root=server_root)
     env = dict(os.environ)
     env["LWHIS_ASR_SERVER_CHILD"] = "1"
     kwargs = {

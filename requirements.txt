@@ -1,10 +1,11 @@
-numpy
-scipy
-sounddevice
-rumps
-mlx
-mlx-whisper
-huggingface_hub
-Pillow
-pyobjc-framework-Cocoa
-pyobjc-framework-Quartz
+-c requirements-constraints.txt
+numpy==2.4.6
+scipy==1.17.1
+sounddevice==0.5.5
+rumps==0.4.0
+mlx==0.31.2
+mlx-whisper==0.4.3
+huggingface_hub==1.19.0
+Pillow==12.2.0
+pyobjc-framework-Cocoa==12.2
+setuptools==81.0.0

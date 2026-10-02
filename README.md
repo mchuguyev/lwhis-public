@@ -45,7 +45,20 @@ deferred until the source-first flow proves too manual.
 4. Release the key.
 5. The transcript is pasted into the active field.
 
+Hold `Shift` with right `Command` to use mixed English/Russian dictation.
+Without `Shift`, dictation uses English. These shortcuts are also listed in the
+app's **Shortcuts** menu.
+
+Press `Escape` to cancel a recording or pending transcription without pasting.
+An ASR request already running may finish in the background; its result is ignored.
+
 During dictation, LWhis can duck or mute system audio. This is configurable from the menu.
+
+**Copy Last Dictation** copies the latest recognized text, including after an app
+restart. **Settings** contains the input, model, audio, and diagnostic controls.
+You can change the focused text field while recognition is running; insertion
+uses the field active when the text is ready. Longer dictations retain the
+animated estimated progress HUD, which never delays insertion.
 
 ## Local Data
 
@@ -55,11 +68,18 @@ Normal runtime data is stored under:
 ~/Library/Application Support/LWhis Dictation/
 ```
 
-Debug dictation captures are off by default. If explicitly enabled from the menu, they are stored under:
+One Last Dictation is retained locally as an archive containing `audio.wav` and
+`metadata.json` (including recognized text):
 
 ```text
-~/Library/Caches/LWhis Dictation/Debug Dictations/
+~/Library/Application Support/LWhis Dictation/Last Dictation/last_dictation.zip
 ```
+
+Each new processed dictation replaces that record; cancelled or silent captures
+leave it unchanged. Saving runs in the background after the paste attempt.
+`Settings > Reveal Last Dictation` reveals the archive in Finder.
+`Settings > Include Debug Details` adds diagnostic metadata to the same record
+and is off by default. No new audio history is created.
 
 No cloud ASR service is used by this app.
 
