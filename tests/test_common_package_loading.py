@@ -19,6 +19,7 @@ class CommonPackageLoadingTests(unittest.TestCase):
     def _app(self, root):
         root.mkdir()
         shutil.copyfile(Path(__file__).resolve().parents[1] / "asr_audio_filter.py", root / "asr_audio_filter.py")
+        shutil.copyfile(Path(__file__).resolve().parents[1] / "common_package.py", root / "common_package.py")
         (root / "private_module.py").write_text("VALUE = 'app'\n")
         return root
 
@@ -27,6 +28,7 @@ class CommonPackageLoadingTests(unittest.TestCase):
         package.mkdir(parents=True)
         (package / "__init__.py").write_text("")
         (package / "asr_audio_filter.py").write_text("class Marker: pass\n__all__ = ('Marker',)\n")
+        (package / "whisper_alignment.py").write_text("class Marker: pass\n")
         if not (root / "private_module.py").exists():
             (root / "private_module.py").write_text("VALUE = 'other-product'\n")
 
@@ -36,7 +38,11 @@ class CommonPackageLoadingTests(unittest.TestCase):
         env.pop("PYTHONPATH", None)
         env.update(configured)
         return subprocess.run(
-            [sys.executable, "-c", "import asr_audio_filter as shim; "
+            [sys.executable, "-c", "from common_package import load_common_module; "
+             "alignment = load_common_module('whisper_alignment'); "
+             "import lwhis_common.whisper_alignment as canonical_alignment; "
+             "assert alignment is canonical_alignment; "
+             "import asr_audio_filter as shim; "
              "import lwhis_common.asr_audio_filter as common; "
              "assert shim.Marker is common.Marker; "
              "import private_module; assert private_module.VALUE == 'app'; print(common.__file__)"],

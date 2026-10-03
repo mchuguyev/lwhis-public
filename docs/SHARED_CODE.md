@@ -67,3 +67,20 @@ its whole-recording decode already handles interior pauses. Live applies the
 same acoustic evidence to individual segments throughout its continuous stream
 and offline regions. Both paths preserve weak audio, missing audio evidence,
 and aggregate text that cannot be aligned with the returned segments.
+
+## Whisper Word Alignment
+
+Both vendored MLX backends pass the current `DecodingResult.audio_features` to
+`lwhis_common.whisper_alignment` through their timing module. Alignment runs the
+same decoder and timestamp calculations without encoding the same window again.
+Features are passed explicitly, never cached across windows, retries, or models.
+Calls without features retain the original mel-based forward pass.
+
+This benefits Dictation requests with word timestamps and Live final/repair
+requests using MLX. Short Dictation and normal streaming Live requests without
+word timestamps are unchanged, as is the separate whisper.cpp backend. Decode
+settings, no-speech filtering, probabilities, and timestamp rules are unchanged.
+
+`common_package.py` provides the existing source/installed-package loading rules
+to both audio filtering and alignment. The drift checker covers the loader and
+the vendored transcription/timing hooks as well as common-package presence.

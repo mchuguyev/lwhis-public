@@ -9,8 +9,12 @@ import numba
 import numpy as np
 from scipy import signal
 
+from common_package import load_common_module
+
 from .audio import HOP_LENGTH, SAMPLE_RATE, TOKENS_PER_SECOND
 from .tokenizer import Tokenizer
+
+alignment_forward = load_common_module("whisper_alignment").alignment_forward
 
 if TYPE_CHECKING:
     from .model import Whisper
@@ -118,6 +122,7 @@ def find_alignment(
     *,
     medfilt_width: int = 7,
     qk_scale: float = 1.0,
+    audio_features: mx.array = None,
 ) -> List[WordTiming]:
     if len(text_tokens) == 0:
         return []
@@ -131,7 +136,9 @@ def find_alignment(
         ]
     )
 
-    logits, cross_qk = model.forward_with_cross_qk(mel[None, :], tokens[None, :])
+    logits, cross_qk = alignment_forward(
+        model, mel, tokens, audio_features=audio_features
+    )
     # consider only the logits associated with predicting text
     sampled_logits = logits[0][len(tokenizer.sot_sequence) : -2, : tokenizer.eot]
     token_probs = mx.softmax(sampled_logits, precise=True, axis=-1)

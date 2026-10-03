@@ -20,6 +20,7 @@ DEFAULT_SHARED_FILES = [
     "audio_feedback.py",
     "audio_mix.py",
     "appkit_ui.py",
+    "common_package.py",
     "input_devices.py",
     "live_decode.py",
     "live_models.py",
@@ -27,10 +28,13 @@ DEFAULT_SHARED_FILES = [
     "requirements-constraints.txt",
     "whisper_backend.py",
     "window_state.py",
+    "vendor/mlx_whisper_beam/transcribe.py",
+    "vendor/mlx_whisper_beam/timing.py",
 ]
 
 DEFAULT_COMMON_FILES = [
     "lwhis_common/asr_audio_filter.py",
+    "lwhis_common/whisper_alignment.py",
 ]
 
 
