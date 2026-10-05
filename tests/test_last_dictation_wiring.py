@@ -113,6 +113,8 @@ class DictationMenuLayoutTests(unittest.TestCase):
             _audio_mode="duck", _dictation_input_index=None, _dictation_model_key="turbo",
             _dictation_debug_capture=False,
             _last_issue=None,
+            _recording=False, _processing=False, _shutdown_requested=False,
+            _last_dictation_store=SimpleNamespace(path=SimpleNamespace(is_file=lambda: False)),
             _make_readiness_menu=lambda: MenuItem("Readiness"), _refresh_readiness_menu=Mock(),
         )
         for name in ("_on_copy_last_dictation", "_on_shortcuts_help", "_on_paste_permission",
@@ -120,8 +122,10 @@ class DictationMenuLayoutTests(unittest.TestCase):
                      "_on_dictation_debug_reveal", "_on_dictation_input_select", "_on_dictation_model_select",
                      "_on_copy_issue_details"):
             setattr(app, name, Mock())
+        app._on_retry_last_dictation = Mock()
         for name in ("_make_menu_items", "_make_submenu", "_make_dictation_menu",
-                     "_make_model_submenu", "_make_input_submenu", "_make_issue_menu", "_refresh_issue_menu"):
+                     "_make_model_submenu", "_make_input_submenu", "_make_issue_menu", "_refresh_issue_menu",
+                     "_refresh_retry_last_item"):
             setattr(app, name, MethodType(app_method(name, scope), app))
         return app
 

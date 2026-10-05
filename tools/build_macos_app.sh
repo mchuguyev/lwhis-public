@@ -18,6 +18,10 @@ if [[ ! -x "$PYTHON" ]]; then
   exit 1
 fi
 
+"$PYTHON" "$ROOT/tools/check_update_idle.py"
+STAGING_APP=""
+trap 'if [[ -n "$STAGING_APP" ]]; then rm -rf "$STAGING_APP"; fi' EXIT
+
 PYTHON_INFO="$("$PYTHON" - <<'PY'
 import sys
 import sysconfig
@@ -110,7 +114,6 @@ install_native_helper_app() {
   chmod 755 "$python_helper"
   codesign --force --sign - "$python_helper"
   codesign --force --deep --sign - "$helper_app"
-  register_bundle "$helper_app"
 }
 
 build_app() {
@@ -120,12 +123,18 @@ build_app() {
   local entrypoint="$4"
   local icon_flavor="$5"
   local smoke_mode="${6:-}"
-  local app="$ROOT/$app_name"
+  local destination="$ROOT/$app_name"
+  local app="$ROOT/.${display_name}.build.$$.app"
+  local backup="$ROOT/.${display_name}.previous.$$.app"
   local out="$app/Contents/MacOS/$display_name"
   local helper="$app/Contents/Helpers/$display_name"
   local plist="$app/Contents/Info.plist"
 
-  rm -rf "$app"
+  if [[ -e "$app" || -e "$backup" ]]; then
+    echo "Build staging path already exists; refusing to overwrite it." >&2
+    return 1
+  fi
+  STAGING_APP="$app"
   mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
   cp "$PLIST_TEMPLATE" "$plist"
   cp "$APP_ICON_SOURCE/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
@@ -153,13 +162,25 @@ build_app() {
   codesign --force --sign - "$helper"
   codesign --force --deep --sign - "$app"
   touch "$app"
-  register_bundle "$app"
-
-  echo "Built $out ($entrypoint)"
 
   if [[ "$smoke_mode" == "--smoke" ]]; then
     env PYTHONDONTWRITEBYTECODE=1 LWHIS_LAUNCHER_SMOKE=1 "$out"
   fi
+  "$PYTHON" "$ROOT/tools/check_update_idle.py"
+  if [[ -e "$destination" ]]; then
+    mv "$destination" "$backup"
+  fi
+  if ! mv "$app" "$destination"; then
+    if [[ -e "$backup" ]]; then mv "$backup" "$destination"; fi
+    return 1
+  fi
+  STAGING_APP=""
+  if [[ -e "$backup" ]]; then rm -rf "$backup"; fi
+  register_bundle "$destination"
+  for helper_app in "$destination/Contents/Helpers/"*.app; do
+    register_bundle "$helper_app"
+  done
+  echo "Built $destination/Contents/MacOS/$display_name ($entrypoint)"
 }
 
 for spec in "${APP_SPECS[@]}"; do

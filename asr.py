@@ -115,6 +115,16 @@ def loaded_model_repo(*, backend=None, client=None, use_server=None):
     return None
 
 
+def cancel_request(request_id, *, client=None):
+    """Request pending-only cancellation; never start a server or local fallback."""
+    active_client = client or _default_client()
+    try:
+        return active_client.cancel_request(request_id)
+    finally:
+        if client is None:
+            active_client.close()
+
+
 def transcribe(
     request: TranscribeRequest,
     *,

@@ -57,9 +57,11 @@ if [[ ! -f "$COMMON_ROOT/lwhis_common/asr_audio_filter.py" ]]; then
 fi
 
 if [[ ! -d venv ]]; then
+  "$PYTHON_BIN" "$ROOT/tools/check_update_idle.py"
   "$PYTHON_BIN" -m venv venv
 fi
 
+"$PYTHON_BIN" "$ROOT/tools/check_update_idle.py"
 venv/bin/python -m pip install --upgrade "pip==26.1.2"
 venv/bin/python -m pip install -r requirements.txt
 venv/bin/python -m pip install --no-deps --no-build-isolation --editable "$COMMON_ROOT"

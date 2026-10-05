@@ -46,6 +46,25 @@ class LastDictationStoreTests(unittest.TestCase):
         self.assertEqual(self.store.path.stat().st_mode & 0o777, 0o600)
         self.errors.assert_not_called()
 
+    def test_saved_audio_can_be_retried_after_restart_without_modifying_archive(self):
+        self.store.save_async(audio=self.audio, sample_rate=16000, text="",
+                              metadata={"language_mode": "english_russian"})
+        self.assertTrue(self.store.flush())
+        before = self.store.path.read_bytes()
+        audio, rate, metadata = LastDictationStore(root=self.root).load_audio()
+        np.testing.assert_allclose(audio, self.audio, atol=1 / 32767)
+        self.assertEqual(rate, 16000)
+        self.assertEqual(metadata["language_mode"], "english_russian")
+        self.assertEqual(self.store.path.read_bytes(), before)
+
+    def test_invalid_or_empty_saved_audio_cannot_be_retried(self):
+        for contents in (b"not a wav", b""):
+            with zipfile.ZipFile(self.store.path, "w") as archive:
+                archive.writestr("metadata.json", json.dumps({"version": 1, "text": ""}))
+                archive.writestr("audio.wav", contents)
+            with self.assertRaises((ValueError, wave.Error, EOFError)):
+                self.store.load_audio()
+
     def test_multiple_dictations_replace_one_record_without_history(self):
         for text in ("First", "Second", "Third"):
             self.save(text)

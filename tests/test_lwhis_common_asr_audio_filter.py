@@ -33,6 +33,58 @@ def speech_band_audio(active_seconds, *, total_seconds=4.0, sample_rate=16000):
 
 
 class ASRAudioFilterTests(unittest.TestCase):
+    def test_prepared_activity_survives_trimmed_frame_grid_shift(self):
+        for profile in (ASR_AUDIO_PROFILE_DICTATION, ASR_AUDIO_PROFILE_LIVE):
+            for leading_seconds in (0.5, 1.0, 1.5):
+                with self.subTest(profile=profile, leading_seconds=leading_seconds):
+                    rate = 16000
+                    audio = np.zeros(int(rate * (leading_seconds + 1.72)), dtype=np.float32)
+                    start = int(rate * leading_seconds)
+                    t = np.arange(rate, dtype=np.float32) / rate
+                    audio[start:start + rate] = np.sin(2 * np.pi * 440 * t) * 0.015
+                    preparation = prepare_audio_for_asr(audio, sample_rate=rate, profile=profile)
+                    result = {"text": "Okay, please make these changes."}
+                    self.assertEqual(preparation.active_seconds, 1.0)
+                    self.assertEqual(speech_activity_seconds(preparation.audio, profile=profile)[0], 0.75)
+                    self.assertFalse(should_keep_result(result, audio=preparation.audio, profile=profile))
+                    self.assertTrue(should_keep_result(result, audio=preparation.audio, profile=profile,
+                                                      audio_preparation=preparation))
+
+    def test_prepared_result_does_not_rescan_speech_activity(self):
+        preparation = prepare_audio_for_asr(speech_band_audio(1.0))
+        with patch.object(shared_filter, "speech_activity_seconds", side_effect=AssertionError("second activity pass")):
+            self.assertTrue(should_keep_result({"text": "Keep these words."}, audio=preparation.audio,
+                                              audio_preparation=preparation))
+
+    def test_prepared_activity_is_not_reused_for_another_audio_array(self):
+        preparation = prepare_audio_for_asr(speech_band_audio(1.0))
+        self.assertFalse(should_keep_result({"text": "Keep these words."},
+                                           audio=np.zeros_like(preparation.audio),
+                                           audio_preparation=preparation))
+
+    def test_prepared_activity_keeps_silence_and_noise_rejected(self):
+        rate = 16000
+        t = np.arange(rate * 3, dtype=np.float32) / rate
+        for audio in (np.zeros(rate * 3, dtype=np.float32), np.sin(2 * np.pi * 80 * t) * 0.05):
+            with self.subTest(peak=float(np.max(np.abs(audio)))):
+                preparation = prepare_audio_for_asr(audio)
+                self.assertFalse(preparation.should_transcribe)
+                self.assertFalse(should_keep_result({"text": "Okay."}, audio=preparation.audio,
+                                                   audio_preparation=preparation))
+
+    def test_prepared_activity_preserves_density_and_asr_metadata_guards(self):
+        preparation = prepare_audio_for_asr(speech_band_audio(1.0))
+        for result in (
+            {"text": "One two three four five six seven."},
+            {"text": "Okay.", "language": "de"},
+            {"text": "Okay.", "segments": [{"text": "Okay.", "no_speech_prob": 0.95}]},
+            {"text": "Okay.", "segments": [{"text": "Okay.", "compression_ratio": 4.0}]},
+            {"text": "Okay.", "segments": [{"text": "Okay.", "end": 10.0}]},
+        ):
+            with self.subTest(result=result):
+                self.assertFalse(should_keep_result(result, audio=preparation.audio, allowed_languages={"en"},
+                                                   audio_preparation=preparation))
+
     def test_live_profile_rejects_sparse_tail_activity(self):
         audio = np.zeros(16000 * 4, dtype=np.float32)
         t = np.arange(16000, dtype=np.float32) / 16000.0

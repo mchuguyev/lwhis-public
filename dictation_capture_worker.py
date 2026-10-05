@@ -14,6 +14,8 @@ import numpy as np
 import sounddevice as sd
 
 from dictation_capture import release_stream_best_effort
+from dictation_input import resolve_input_identity
+from audio_capture import preferred_input_channels
 
 
 def _emit(event_type, **fields):
@@ -75,9 +77,17 @@ def _emit_chunk(chunk):
     )
 
 
+def _input_devices():
+    devices = [_json_safe(dict(device)) for device in sd.query_devices()]
+    apis = sd.query_hostapis()
+    for device in devices:
+        device["hostapi_name"] = apis[device["hostapi"]]["name"]
+    return devices
+
+
 def _run_query_devices(args):
     try:
-        devices = [_json_safe(dict(device)) for device in sd.query_devices()]
+        devices = _input_devices()
         metadata = {}
         if args.include_default_input:
             metadata["default_input"] = int(sd.default.device[0])
@@ -94,18 +104,30 @@ def _capture_kwargs(args):
         "channels": int(args.channels),
         "dtype": "float32",
     }
-    if args.device is None:
+    device_index = args.device
+    identity = getattr(args, "device_identity", None)
+    if identity is not None:
+        try:
+            devices = _input_devices()
+            device_index = resolve_input_identity(devices, identity)
+            if device_index is None:
+                raise RuntimeError("Selected input is missing or ambiguous; using the system default.")
+            kwargs["channels"] = preferred_input_channels(devices[device_index])
+        except Exception as exc:
+            _emit("device_settings_fallback", device_index=args.device, error=str(exc))
+            return {"samplerate": int(args.sample_rate), "channels": 1, "dtype": "float32"}
+    if device_index is None:
         return kwargs
     try:
         check_started_at = time.perf_counter()
-        sd.check_input_settings(device=int(args.device), **kwargs)
+        sd.check_input_settings(device=int(device_index), **kwargs)
         _emit(
             "device_settings_checked",
             check_elapsed_ms=(time.perf_counter() - check_started_at) * 1000.0,
-            device_index=int(args.device),
+            device_index=int(device_index),
             channels=kwargs["channels"],
         )
-        kwargs["device"] = int(args.device)
+        kwargs["device"] = int(device_index)
         return kwargs
     except Exception as exc:
         _emit(
@@ -177,6 +199,7 @@ def _make_parser():
     capture.add_argument("--sample-rate", type=int, required=True)
     capture.add_argument("--channels", type=int, required=True)
     capture.add_argument("--device", type=int)
+    capture.add_argument("--device-identity", type=json.loads)
     capture.add_argument("--block-size", type=int, default=512)
     capture.add_argument("--abort-timeout", type=float, default=0.5)
     capture.add_argument("--close-timeout", type=float, default=1.0)

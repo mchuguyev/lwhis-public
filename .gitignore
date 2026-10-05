@@ -42,4 +42,6 @@ Icon?
 # Generated local Finder app variants
 LWhis.app/
 LWhis Dictation.app/
+.LWhis Dictation.build.*.app/
+.LWhis Dictation.previous.*.app/
 LWhis Live.app/

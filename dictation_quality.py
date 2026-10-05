@@ -101,6 +101,7 @@ def dictation_result_keep_decision(
     sample_rate=16000,
     allowed_languages=None,
     transcript_cleanup=None,
+    audio_preparation=None,
 ):
     result = result_after_segment_trim(
         result, (transcript_cleanup or {}).get("trailing_segment"), text=text,
@@ -112,6 +113,7 @@ def dictation_result_keep_decision(
         sample_rate=sample_rate,
         allowed_languages=allowed_languages,
         profile=ASR_AUDIO_PROFILE_DICTATION,
+        audio_preparation=audio_preparation,
     ):
         return DictationResultKeepDecision(True)
 
@@ -129,6 +131,7 @@ def dictation_result_keep_decision(
         sample_rate=sample_rate,
         allowed_languages=allowed_languages,
         profile=ASR_AUDIO_PROFILE_DICTATION,
+        audio_preparation=audio_preparation,
     ):
         return DictationResultKeepDecision(True, salvage_reason="trimmed_repeated_tail")
 

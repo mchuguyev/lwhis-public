@@ -231,7 +231,7 @@ def create_asr_http_server(
     class ASRHandler(BaseHTTPRequestHandler):
         def do_GET(self):
             if self.path == "/health":
-                self._send_json({"status": "ok", "request_deduplication": True,
+                self._send_json({"status": "ok", "request_deduplication": True, "request_cancellation": True,
                                  "runtime": runtime,
                                  "scheduler": scheduler.snapshot()})
                 return
@@ -243,6 +243,17 @@ def create_asr_http_server(
                 return
 
         def do_POST(self):
+            if self.path == "/v1/cancel":
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                    if not 0 < length <= 1024:
+                        raise ValueError("Invalid cancellation payload size")
+                    payload = json.loads(self.rfile.read(length))
+                    requested = registry.cancel(payload.get("request_id"))
+                    self._send_json({"status": "requested" if requested else "completed"})
+                except Exception as exc:
+                    self._send_error(exc)
+                return
             if self.path == "/v1/unload":
                 try:
                     cleared, scheduler_timing = scheduler.submit_with_timing(
@@ -282,7 +293,7 @@ def create_asr_http_server(
                     lambda: scheduler.submit_with_timing(
                         request.priority,
                         lambda: _transcribe_with_cache_cleanup(request, backend=backend),
-                        cancelled=self._client_disconnected,
+                        cancelled=lambda: registry.cancellation_requested(request.request_id) or self._client_disconnected(),
                     ),
                 )
                 if isinstance(result, dict):

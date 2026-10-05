@@ -66,6 +66,10 @@ quality retry without the glossary prompt. Successful fast results do not wait
 for that retry. Noise and result filters remain unchanged. This recovery is
 Dictation-specific; Live retains its streaming and final decode policies.
 
+Dictation result filtering reuses the speech-activity estimate from audio
+preparation. Trimming silence does not shift the analysis windows and falsely
+reject a short phrase. Speech-density limits and noise filters are unchanged.
+
 **Settings > Readiness > Check Now** checks microphone permission, the selected
 input, Accessibility permission, cached model files, ASR compatibility and the
 running Dictation build. Hover a result for details or use **Copy Check Details**.
@@ -74,7 +78,9 @@ test-paste, download or switch models, or display dialogs. A compatible server
 can still be busy. These passive checks do not prove transcription quality or
 successful insertion into a particular application.
 
-Errors show a specific title and readable detail in the HUD for eight seconds.
+Errors show a specific title and readable detail in the HUD for four seconds.
+`Settings > Retry Last Dictation` reuses the single saved audio with the current
+model and its saved language mode. It never creates a dictation history.
 Starting another dictation does not wait for that message to disappear.
 **Last Issue** is in the main menu and retains the latest issue for the current
 app session, including after the HUD disappears. Longer details wrap across menu

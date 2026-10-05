@@ -17,12 +17,15 @@ def issue_hud_message(summary, detail):
     if summary == "Paste permission missing":
         return summary, "Enable Accessibility Permission in the menu, then restart Dictation."
     if summary == "Transcription failed":
-        if detail.startswith("ASR server HTTP 503"):
+        if detail == "ASR server HTTP 503" or detail.startswith("ASR server HTTP 503: ASR request queue is full"):
             return "ASR queue is full", "Wait a moment, then try dictating again."
         if detail.startswith("ASR server HTTP 504"):
             return "ASR wait timed out", "Try again when other transcription work has finished."
         if detail.startswith("ASR server unavailable:"):
             return "ASR server unavailable", "Try again or restart Dictation when idle."
+        if detail.startswith("ASR server HTTP "):
+            reason = detail.partition(": ")[2]
+            return "ASR could not transcribe", reason or detail
     return summary, detail or "No additional details were provided."
 
 

@@ -18,6 +18,7 @@ LIVE_PROCESSING_STATS_SETTINGS_KEY = "live_processing_stats"
 DICTATION_SETTINGS_KEYS = frozenset({
     "mic_index",
     "dictation_input_index",
+    "dictation_input_device",
     "dictation_model_key",
     "audio_mode",
     DICTATION_PROCESSING_STATS_SETTINGS_KEY,

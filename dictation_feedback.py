@@ -183,9 +183,13 @@ def hud_size_for_state(
     recording_elapsed_seconds=None,
     label_text_width=None,
     timer_text_width=None,
+    error_detail_height=None,
 ):
     if state == HUD_STATE_ERROR:
-        return (HUD_ERROR_WIDTH, HUD_ERROR_HEIGHT)
+        height = HUD_ERROR_HEIGHT
+        if error_detail_height is not None:
+            height = math.ceil(40.0 + max(1.0, float(error_detail_height)))
+        return (HUD_ERROR_WIDTH, float(height))
     label_text = hud_label_for_state(
         state,
         language_mode=language_mode,
@@ -682,9 +686,28 @@ class DictationFeedback:
                     measure=lambda value: _measured_text_width(value, label_font, NSString, NSFontAttributeName),
                 )
                 detail_font = NSFont.systemFontOfSize_(12.0)
+                if self._detail_label is None:
+                    detail_label = NSTextField.alloc().initWithFrame_(NSMakeRect(*hud_error_detail_frame(width, height)))
+                    detail_label.setBezeled_(False)
+                    detail_label.setDrawsBackground_(False)
+                    detail_label.setEditable_(False)
+                    detail_label.setSelectable_(False)
+                    detail_label.setFont_(detail_font)
+                    detail_label.setTextColor_(NSColor.whiteColor().colorWithAlphaComponent_(0.96))
+                    detail_label.cell().setUsesSingleLineMode_(False)
+                    detail_label.cell().setWraps_(True)
+                    detail_label.cell().setScrollable_(False)
+                    self._detail_label = detail_label
+                detail_bounds = NSMakeRect(0, 0, available_width, HUD_ERROR_HEIGHT)
+                detail_cell = self._detail_label.cell()
+                text_width = detail_cell.titleRectForBounds_(detail_bounds).size.width
                 error_detail = hud_wrapped_error_text(
-                    error_detail, max_width=available_width, max_lines=3,
+                    error_detail, max_width=max(1.0, text_width), max_lines=3,
                     measure=lambda value: _measured_text_width(value, detail_font, NSString, NSFontAttributeName),
+                )
+                self._detail_label.setStringValue_(error_detail or "")
+                _, height = hud_size_for_state(
+                    state, error_detail_height=detail_cell.cellSizeForBounds_(detail_bounds).height,
                 )
             frame = hud_frame_near_rect(
                 (float(point.x), float(point.y), 1.0, 1.0),
@@ -804,22 +827,11 @@ class DictationFeedback:
                     )
                 )
                 self._label.setStringValue_(text)
-            if error and self._detail_label is None:
-                detail_label = NSTextField.alloc().initWithFrame_(NSMakeRect(*hud_error_detail_frame(width, height)))
-                detail_label.setBezeled_(False)
-                detail_label.setDrawsBackground_(False)
-                detail_label.setEditable_(False)
-                detail_label.setSelectable_(False)
-                detail_label.setFont_(detail_font)
-                detail_label.setTextColor_(NSColor.whiteColor().colorWithAlphaComponent_(0.96))
-                detail_label.cell().setUsesSingleLineMode_(False)
-                detail_label.cell().setWraps_(True)
-                detail_label.cell().setScrollable_(False)
-                self._panel.contentView().addSubview_(detail_label)
-                self._detail_label = detail_label
             if self._detail_label is not None:
                 self._detail_label.setHidden_(not error)
                 if error:
+                    if self._detail_label.superview() is None:
+                        self._panel.contentView().addSubview_(self._detail_label)
                     self._detail_label.setFrame_(NSMakeRect(*hud_error_detail_frame(width, height)))
                     self._detail_label.setStringValue_(error_detail or "")
             if self._timer_label is not None:

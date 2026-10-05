@@ -182,6 +182,22 @@ class DictationQualityTests(unittest.TestCase):
         self.assertTrue(decision.keep)
         self.assertEqual(decision.salvage_reason, "trimmed_repeated_tail")
 
+    def test_trimmed_tail_salvage_keeps_the_prepared_activity_estimate(self):
+        rate = 16000
+        audio = np.zeros(43520, dtype=np.float32)
+        t = np.arange(rate, dtype=np.float32) / rate
+        audio[rate:rate * 2] = np.sin(2 * np.pi * 440 * t) * 0.015
+        preparation = prepare_dictation_audio_for_asr(audio, sample_rate=rate)
+        result = {"text": "Okay, please make these changes. Loop tail. Loop tail. Loop tail.",
+                  "language": "en", "segments": [{"text": "Loop tail.", "compression_ratio": 4.2}]}
+        decision = dictation_result_keep_decision(
+            result, text="Okay, please make these changes.", audio=preparation.audio,
+            sample_rate=rate, allowed_languages={"en"}, transcript_cleanup={"trimmed": True},
+            audio_preparation=preparation,
+        )
+        self.assertTrue(decision.keep)
+        self.assertEqual(decision.salvage_reason, "trimmed_repeated_tail")
+
     def test_dictation_result_keep_decision_drops_untrimmed_bad_segments(self):
         sample_rate = 16000
         t = np.arange(sample_rate * 3, dtype=np.float32) / float(sample_rate)

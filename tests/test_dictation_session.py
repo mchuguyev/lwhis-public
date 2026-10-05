@@ -3,6 +3,8 @@ import os
 from pathlib import Path
 import threading
 import time
+import uuid
+from dataclasses import replace
 from types import MethodType, SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -12,6 +14,7 @@ import numpy as np
 import dictation_language
 import dictation_quality
 import dictation_issues
+import dictation_input
 from asr_audio_filter import asr_audio_trim_metadata
 from dictation_debug import dictation_audio_quality_metrics
 from dictation_session import DictationSessionController
@@ -21,8 +24,10 @@ def app_method(name, namespace=None):
     tree = ast.parse((Path(__file__).resolve().parents[1] / "dictation_app.py").read_text())
     method = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == name)
     scope = dict(vars(dictation_quality))
+    scope.update({"uuid": uuid, "replace": replace})
     scope.update(vars(dictation_language))
     scope.update(vars(dictation_issues))
+    scope.update(vars(dictation_input))
     scope.update(namespace or {})
     exec(compile(ast.Module(body=[method], type_ignores=[]), "dictation_app.py", "exec"), scope)
     return scope[name]
@@ -34,6 +39,29 @@ class DictationSessionTests(unittest.TestCase):
         app._frames = [app._frames[0][:12000]]
         app._current_initial_prompt = lambda **kwargs: "Example domain terms."
         return app, namespace
+
+    def test_trimmed_five_word_reply_uses_prepared_activity_in_fast_and_retry_paths(self):
+        for retry in (False, True):
+            with self.subTest(retry=retry):
+                responses = [{"text": "Okay, please make these changes.", "language": "en"}]
+                if retry:
+                    responses.insert(0, {"text": ".", "language": "en"})
+                decode = Mock(side_effect=responses)
+                app, namespace = self._processing_app(decode)
+                audio = np.zeros(43520, dtype=np.float32)
+                t = np.arange(16000, dtype=np.float32) / 16000
+                audio[16000:32000] = np.sin(2 * np.pi * 440 * t) * 0.015
+                app._frames = [audio.reshape(-1, 1)]
+                token = app._dictation_session.start_capture()
+                app_method("_transcribe", namespace)(app, session_token=token)
+                self.assertEqual(decode.call_count, 2 if retry else 1)
+                self.assertEqual(len(decode.call_args.args[0].audio), 27200)
+                app._insert.assert_called_once_with("Okay, please make these changes.")
+                app._report_dictation_issue.assert_not_called()
+                metrics = app._save_last_dictation.call_args.kwargs["asr_audio_metrics"]
+                self.assertEqual(metrics["speech_activity_seconds"], 1.0)
+                if not retry:
+                    app._dictation_feedback.show_processing.assert_not_called()
 
     def test_rejected_subsecond_fast_result_gets_one_prompt_free_retry(self):
         for mode in (dictation_language.DICTATION_LANGUAGE_ENGLISH,

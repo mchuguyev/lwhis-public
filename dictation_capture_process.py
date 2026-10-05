@@ -88,6 +88,7 @@ class DictationCaptureWorkerProcess:
         sample_rate,
         channels,
         device_index=None,
+        device_identity=None,
         block_size=512,
         abort_timeout_seconds=0.5,
         close_timeout_seconds=1.0,
@@ -98,6 +99,7 @@ class DictationCaptureWorkerProcess:
         self._sample_rate = int(sample_rate)
         self._channels = int(channels)
         self._device_index = device_index
+        self._device_identity = device_identity
         self._block_size = int(block_size)
         self._abort_timeout_seconds = float(abort_timeout_seconds)
         self._close_timeout_seconds = float(close_timeout_seconds)
@@ -133,6 +135,8 @@ class DictationCaptureWorkerProcess:
         ]
         if self._device_index is not None:
             args.extend(["--device", str(int(self._device_index))])
+        if self._device_identity is not None:
+            args.extend(["--device-identity", json.dumps(self._device_identity)])
         self._process = self._popen(
             args,
             stdin=subprocess.PIPE,

@@ -764,15 +764,23 @@ def speech_activity_supports_transcript_text(
     *,
     sample_rate=16000,
     profile=DEFAULT_ASR_AUDIO_PROFILE,
+    audio_preparation=None,
 ):
     words = transcript_word_count(text)
     if words <= 0:
         return False
-    active_seconds, total_seconds = speech_activity_seconds(
-        audio,
-        sample_rate=sample_rate,
-        profile=profile,
-    )
+    if audio_preparation is not None and audio is audio_preparation.audio:
+        # Reuse the original frame grid; trimming must not change word support.
+        if not audio_preparation.should_transcribe:
+            return False
+        active_seconds = audio_preparation.active_seconds
+        total_seconds = audio_preparation.total_seconds
+    else:
+        active_seconds, total_seconds = speech_activity_seconds(
+            audio,
+            sample_rate=sample_rate,
+            profile=profile,
+        )
     if total_seconds <= 0:
         return False
     if active_seconds <= 0:
@@ -1033,6 +1041,7 @@ def should_keep_result(
     sample_rate=16000,
     allowed_languages=None,
     profile=DEFAULT_ASR_AUDIO_PROFILE,
+    audio_preparation=None,
 ):
     result = result or {}
     clean = (text if text is not None else result.get("text", "")).strip()
@@ -1062,6 +1071,7 @@ def should_keep_result(
             audio,
             sample_rate=sample_rate,
             profile=profile,
+            audio_preparation=audio_preparation,
         ):
             return False
     if not text_segments:

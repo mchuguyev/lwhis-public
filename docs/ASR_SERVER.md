@@ -2,6 +2,15 @@
 
 The local ASR server is owned by this repository and provides a loopback transcription API for local apps.
 
+The health response includes a frozen runtime identity and `request_cancellation`.
+ASR build IDs include server/backend dependencies, not Dictation HUD or auxiliary
+packaging tools. The common contract ID remains shared between both products.
+
+`POST /v1/cancel` with `{"request_id": "..."}` cancels a queued request before
+inference, including a cancellation that arrives before submission. An active
+decode is never interrupted. Dictation sends this best-effort request asynchronously
+on Escape; older servers may return 404 and the client still prevents late paste.
+
 ## Endpoint
 
 Default URL:

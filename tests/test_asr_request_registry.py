@@ -8,6 +8,20 @@ from asr_request_registry import ASRRequestRegistry
 
 
 class ASRRequestRegistryTests(unittest.TestCase):
+    def test_cancellation_can_arrive_before_request_and_is_bounded_by_retention(self):
+        now = [0.0]
+        registry = ASRRequestRegistry(retention_seconds=10, clock=lambda: now[0])
+        self.assertTrue(registry.cancel("future-request"))
+        self.assertTrue(registry.cancellation_requested("future-request"))
+        registry.execute("completed", "same", lambda: {})
+        self.assertFalse(registry.cancel("completed"))
+        now[0] = 11
+        registry.cancel("new-request")
+        self.assertFalse(registry.cancellation_requested("future-request"))
+        for request_id in (None, "", "x" * 129):
+            with self.assertRaises(ValueError):
+                registry.cancel(request_id)
+
     def test_concurrent_retries_share_one_computation(self):
         registry = ASRRequestRegistry()
         entered, release = threading.Event(), threading.Event()

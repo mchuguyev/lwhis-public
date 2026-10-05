@@ -83,7 +83,15 @@ class ASRClient:
         request_seconds = time.perf_counter() - request_started
 
         if status < 200 or status >= 300:
-            raise ASRClientError(f"ASR server HTTP {status}")
+            detail = ""
+            try:
+                failure = json.loads(body_bytes.decode("utf-8"))
+                if isinstance(failure, dict) and isinstance(failure.get("error"), str):
+                    detail = " ".join(failure["error"].split())[:500]
+            except (UnicodeError, ValueError):
+                pass
+            suffix = f": {detail}" if detail else ""
+            raise ASRClientError(f"ASR server HTTP {status}{suffix}")
         decode_started = time.perf_counter()
         try:
             result = result_from_payload(json.loads(body_bytes.decode("utf-8")))
@@ -101,6 +109,19 @@ class ASRClient:
                 "response_bytes": len(body_bytes),
             })
         return result
+
+    def cancel_request(self, request_id):
+        payload = json.dumps({"request_id": request_id}).encode("utf-8")
+        status, body = self._post_bytes("/v1/cancel", payload, {"Content-Type": ASR_JSON_CONTENT_TYPE})
+        if status == 404:
+            return False
+        if status != 200:
+            raise ASRClientError(f"ASR cancellation HTTP {status}")
+        try:
+            result = json.loads(body)
+            return isinstance(result, dict) and result.get("status") in {"requested", "completed"}
+        except (UnicodeError, ValueError) as exc:
+            raise ASRClientError("Invalid ASR cancellation response") from exc
 
     def _request_path(self, path):
         if not self._base_path:

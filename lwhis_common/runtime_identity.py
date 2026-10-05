@@ -17,6 +17,10 @@ CONTRACT_FILES = (
     "whisper_backend.py", "vendor/mlx_whisper_beam/transcribe.py",
     "vendor/mlx_whisper_beam/timing.py",
 )
+ASR_RUNTIME_FILES = frozenset(CONTRACT_FILES + (
+    "asr_server.py", "asr_scheduler.py", "asr_request_registry.py",
+    "tools/lwhis_launcher.c",
+))
 
 
 def _fingerprint(files):
@@ -44,6 +48,10 @@ def source_identity(root, *, product, common_root=None):
                              for p in (root / directory).rglob("*")
                              if p.is_file() and p.suffix in {".py", ".c", ".m", ".h", ".plist", ".sh"})
     runtime_files.extend((p.name, p) for p in root.glob("requirements*.txt"))
+    if product == "asr":
+        runtime_files = [(name, path) for name, path in runtime_files
+                         if name in ASR_RUNTIME_FILES or name.startswith("vendor/")
+                         or name.startswith("requirements")]
     revision = None
     try:
         result = subprocess.run(["git", "-C", str(root), "rev-parse", "--short=12", "HEAD"],

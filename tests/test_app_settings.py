@@ -39,6 +39,7 @@ class AppSettingsStoreTests(unittest.TestCase):
             root = Path(tmp)
             save_app_settings(root, {
                 "dictation_input_index": 2,
+                "dictation_input_device": {"name": "USB Microphone", "hostapi": "Core Audio"},
                 "dictation_model_key": "turbo",
                 DICTATION_DEBUG_SETTINGS_KEY: True,
                 DICTATION_DEBUG_USER_SET_SETTINGS_KEY: True,
@@ -53,6 +54,7 @@ class AppSettingsStoreTests(unittest.TestCase):
             shared = json.loads((root / SHARED_SETTINGS_NAME).read_text())
 
         self.assertEqual(dictation["dictation_input_index"], 2)
+        self.assertEqual(dictation["dictation_input_device"]["name"], "USB Microphone")
         self.assertEqual(dictation["dictation_model_key"], "turbo")
         self.assertTrue(dictation[DICTATION_DEBUG_SETTINGS_KEY])
         self.assertTrue(dictation[DICTATION_DEBUG_USER_SET_SETTINGS_KEY])

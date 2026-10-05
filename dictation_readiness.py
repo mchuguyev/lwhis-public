@@ -8,6 +8,7 @@ from pathlib import Path
 from asr_client import ASRClient, ASRClientError
 from asr_server_process import asr_server_endpoint, resolve_server_root
 from dictation_capture_process import query_devices_with_worker
+from dictation_input import resolve_input_identity
 from lwhis_common.runtime_identity import source_identity, server_compatibility, server_is_idle
 from pasteboard import is_accessibility_trusted
 
@@ -47,9 +48,11 @@ def model_is_cached(model_repo):
     return isinstance(json.loads(config.read_text()), dict)
 
 
-def input_readiness(payload, selected_index):
+def input_readiness(payload, selected_index, input_device=None):
     devices = payload["devices"]
     index = payload.get("default_input") if selected_index is None else selected_index
+    if input_device is not None:
+        index = resolve_input_identity(devices, input_device)
     if type(index) is not int or index < 0 or index >= len(devices):
         return ReadinessItem("Input", "Unavailable", "Choose an available microphone in Settings > Input.")
     device = devices[index]
@@ -59,6 +62,7 @@ def input_readiness(payload, selected_index):
 
 
 def collect_readiness(*, app_root, running_identity, model_repo, input_index, worker_command,
+                      input_device=None,
                       microphone_check=microphone_authorization, paste_check=is_accessibility_trusted,
                       model_check=model_is_cached, device_query=query_devices_with_worker,
                       identity_reader=source_identity, client_factory=ASRClient):
@@ -82,7 +86,7 @@ def collect_readiness(*, app_root, running_identity, model_repo, input_index, wo
 
     check("Microphone", microphone)
     check("Input", lambda: input_readiness(device_query(
-        command=worker_command, timeout_seconds=2, include_default_input=True), input_index))
+        command=worker_command, timeout_seconds=2, include_default_input=True), input_index, input_device))
     check("Paste", lambda: ReadinessItem("Paste", "Allowed", "Accessibility permission is granted; paste was not attempted.")
           if paste_check() else ReadinessItem("Paste", "Permission needed",
                                              "Use Accessibility Permission in the main menu, then restart Dictation."))

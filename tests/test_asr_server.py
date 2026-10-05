@@ -115,6 +115,72 @@ class ASRServerTests(unittest.TestCase):
             worker.join(1)
         self.assertEqual(backend.calls, [])
 
+    def test_explicit_cancel_removes_pending_http_request_without_inference(self):
+        from asr_scheduler import ASRRequestScheduler
+        from asr_server import create_asr_http_server
+        scheduler = ASRRequestScheduler()
+        release, worker = self._block_scheduler(scheduler)
+        backend = FakeBackend()
+        failures = []
+        with _running_server(create_asr_http_server(backend=backend, scheduler=scheduler)) as endpoint:
+            client, canceller = ASRClient(endpoint), ASRClient(endpoint)
+            self.addCleanup(client.close)
+            self.addCleanup(canceller.close)
+            def transcribe():
+                try:
+                    client.transcribe(TranscribeRequest(audio=[0.1], model_repo="repo", request_id="cancel-me"))
+                except ASRClientError as exc:
+                    failures.append(str(exc))
+            pending = threading.Thread(target=transcribe)
+            pending.start()
+            try:
+                self._wait_pending(scheduler, 1)
+                self.assertTrue(canceller.cancel_request("cancel-me"))
+                pending.join(1)
+                self.assertFalse(pending.is_alive())
+                self.assertEqual(scheduler.snapshot()["pending"], 0)
+                self.assertIn("HTTP 409", failures[0])
+            finally:
+                release.set()
+                worker.join(1)
+                pending.join(1)
+        self.assertEqual(backend.calls, [])
+
+    def test_cancellation_before_submission_and_after_inference_start_are_safe(self):
+        from asr_server import create_asr_http_server
+        backend = FakeBackend()
+        with _running_server(create_asr_http_server(backend=backend)) as endpoint:
+            client = ASRClient(endpoint)
+            self.addCleanup(client.close)
+            self.assertTrue(client.cancel_request("cancel-before"))
+            with self.assertRaisesRegex(ASRClientError, "HTTP 409"):
+                client.transcribe(TranscribeRequest(audio=[0.1], model_repo="repo", request_id="cancel-before"))
+        self.assertEqual(backend.calls, [])
+        entered, release = threading.Event(), threading.Event()
+        original = backend.transcribe
+        def decode(*args, **kwargs):
+            entered.set()
+            release.wait(2)
+            return original(*args, **kwargs)
+        backend.transcribe = decode
+        results = []
+        with _running_server(create_asr_http_server(backend=backend)) as endpoint:
+            client, canceller = ASRClient(endpoint), ASRClient(endpoint)
+            self.addCleanup(client.close)
+            self.addCleanup(canceller.close)
+            thread = threading.Thread(target=lambda: results.append(client.transcribe(
+                TranscribeRequest(audio=[0.1], model_repo="repo", request_id="running"))))
+            thread.start()
+            try:
+                self.assertTrue(entered.wait(1))
+                self.assertTrue(canceller.cancel_request("running"))
+            finally:
+                release.set()
+                thread.join(1)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(results[0]["text"], "hello")
+        self.assertEqual(len(backend.calls), 1)
+
     def test_full_queue_returns_busy_without_backend(self):
         from asr_scheduler import ASRRequestScheduler
         from asr_server import create_asr_http_server

@@ -34,6 +34,13 @@ from dictation_language import DICTATION_LANGUAGE_ENGLISH, DICTATION_LANGUAGE_EN
 
 
 class DictationFeedbackTests(unittest.TestCase):
+    def test_error_height_fits_the_actual_detail_without_extra_lines(self):
+        for detail_height in (15.0, 30.0, 45.0):
+            with self.subTest(detail_height=detail_height):
+                width, height = hud_size_for_state(HUD_STATE_ERROR, error_detail_height=detail_height)
+                self.assertEqual(height, 40.0 + detail_height)
+                self.assertEqual(hud_error_detail_frame(width, height)[3], detail_height)
+
     def test_error_title_and_detail_do_not_overlap(self):
         width, height = hud_size_for_state(HUD_STATE_ERROR)
         title = hud_label_frame(width=width, height=height, error=True)

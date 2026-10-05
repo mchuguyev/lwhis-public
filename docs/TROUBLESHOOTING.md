@@ -2,13 +2,16 @@
 
 ## Error Feedback
 
-A failed dictation briefly shows `Error: see menu` in the HUD, without opening
-a dialog. `Settings > Last Issue` keeps a summary and a `Copy Issue Details`
+A failed dictation shows its cause in the HUD for four seconds, without opening
+a dialog. `Last Issue` keeps a summary and a `Copy Issue Details`
 action after the HUD disappears. Input-device fallback is recorded there without
 interrupting recording. The next dictation can start immediately.
 
 Short dictations still skip the processing HUD. Their text is pasted as soon as
 it is ready; no completion animation or HUD delay is required before insertion.
+New recording presses are ignored until that dictation finishes or Escape cancels
+it. They are not queued to start later. Settings-save failures appear in Last Issue
+without interrupting a recording; current choices remain active for this session.
 
 ## Text Does Not Paste
 
@@ -28,6 +31,13 @@ The menu item is disabled when there is no usable transcript.
 ## Microphone Does Not Record
 
 Grant Microphone permission to LWhis Dictation in System Settings, then restart the app.
+
+An explicitly selected input is saved by name and host API, not only its current
+PortAudio index. Capture resolves it again inside the audio worker. Missing inputs
+or indistinguishable duplicate names fall back to the system default and record
+`Microphone changed` in Last Issue. This logical identity is not a hardware UID;
+rename or duplicate-name ambiguity requires selecting the input again. The Default
+choice follows macOS and keeps the fast path free of extra device queries.
 
 ## App Says It Is Already Running
 
@@ -81,3 +91,8 @@ The archive contains `audio.wav` and `metadata.json`. Debug metadata includes
 model, decode mode, ASR route, audio levels, detected language, and transcript
 text. The next processed dictation replaces it, so inspect or copy it before
 dictating again. There is no rolling audio history.
+
+Use `Settings > Retry Last Dictation` to recognize the saved audio again, including
+after an app restart. It uses the current model and the saved language mode, then
+pastes into the currently focused field. Escape cancels the retry like a new
+dictation. Invalid audio is reported without replacing the archive.

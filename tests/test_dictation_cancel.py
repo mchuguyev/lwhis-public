@@ -84,6 +84,20 @@ class DictationCancelTests(unittest.TestCase):
         self.assertFalse(app._cancel_current_dictation())
         self.assertFalse(app_method("_on_escape_key")(app, SimpleNamespace(keyCode=lambda: 36)))
 
+    def test_escape_requests_asr_cancellation_asynchronously_for_only_the_old_request(self):
+        threads = []
+        cancel = Mock(return_value=True)
+        scope = {"asr": SimpleNamespace(cancel_request=cancel),
+                 "threading": SimpleNamespace(Thread=lambda **kwargs: threads.append(kwargs) or Mock())}
+        app = SimpleNamespace(_active_dictation_asr_request=("old-token", "old-id"), _log=Mock())
+        app_method("_cancel_pending_dictation_asr", scope)(app)
+        cancel.assert_not_called()
+        self.assertIsNone(app._active_dictation_asr_request)
+        app._active_dictation_asr_request = ("new-token", "new-id")
+        threads[0]["target"]()
+        cancel.assert_called_once_with("old-id")
+        self.assertEqual(app._active_dictation_asr_request[1], "new-id")
+
     def test_short_path_inserts_without_showing_or_waiting_for_processing_hud(self):
         states = []
 

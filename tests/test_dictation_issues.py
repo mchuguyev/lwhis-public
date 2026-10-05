@@ -1,4 +1,5 @@
 import time
+from pathlib import Path
 from types import MethodType, SimpleNamespace
 import unittest
 from unittest.mock import Mock
@@ -29,7 +30,7 @@ class DictationIssueTests(unittest.TestCase):
             "rumps": SimpleNamespace(MenuItem=MenuItem, separator=None),
         }), app)
         app._report_dictation_issue = MethodType(app_method("_report_dictation_issue", {
-            "time": time, "on_main_thread": schedule, "DICTATION_ERROR_HUD_SECONDS": 8,
+            "time": time, "on_main_thread": schedule, "DICTATION_ERROR_HUD_SECONDS": 4,
         }), app)
 
     def test_failure_empty_result_and_failed_paste_never_report_done(self):
@@ -127,6 +128,10 @@ class DictationIssueTests(unittest.TestCase):
         self.assertEqual(app._last_issue[1], "Transcription failed")
         app._dictation_feedback.hide_processing.assert_called_once()
 
+    def test_error_hud_is_configured_for_four_seconds(self):
+        source = (Path(__file__).resolve().parents[1] / "dictation_app.py").read_text()
+        self.assertIn("DICTATION_ERROR_HUD_SECONDS = 4.0", source)
+
     def test_error_hud_has_a_dedicated_nonmodal_state(self):
         feedback = DictationFeedback()
         feedback._request_state = Mock()
@@ -142,7 +147,8 @@ class DictationIssueTests(unittest.TestCase):
         app._report_dictation_issue("Paste failed", "Use Copy Last Dictation, then paste manually.")
         self.assertEqual(app._issue_menu.title, "Last Issue: Text could not be pasted")
         app._dictation_feedback.show_error.assert_called_once_with(*issue_hud_message("Paste failed", ""))
-        self.assertGreaterEqual(app._issue_until - before, 8)
+        self.assertGreaterEqual(app._issue_until - before, 4)
+        self.assertLessEqual(app._issue_until - time.monotonic(), 4)
 
     def test_copy_issue_keeps_the_entire_message_even_if_menu_preview_is_bounded(self):
         detail = "Detailed failure information. " * 100
@@ -174,6 +180,15 @@ class DictationIssueTests(unittest.TestCase):
             self.assertEqual(issue_hud_message("Transcription failed", detail)[0], title)
         self.assertEqual(issue_hud_message("Transcription failed", "Decoder failed unexpectedly")[1],
                          "Decoder failed unexpectedly")
+
+    def test_server_reason_is_visible_and_generic_503_is_not_misreported_as_queue_full(self):
+        title, detail = issue_hud_message("Transcription failed", "ASR server HTTP 500: Model is unavailable")
+        self.assertEqual(title, "ASR could not transcribe")
+        self.assertEqual(detail, "Model is unavailable")
+        self.assertEqual(issue_hud_message("Transcription failed",
+                                          "ASR server HTTP 503: Backend unavailable")[1], "Backend unavailable")
+        self.assertEqual(issue_hud_message("Transcription failed",
+                                          "ASR server HTTP 503: ASR request queue is full")[0], "ASR queue is full")
 
 
 if __name__ == "__main__":

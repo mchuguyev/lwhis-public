@@ -40,6 +40,17 @@ class ASRClientTests(unittest.TestCase):
             with self.assertRaisesRegex(ASRClientError, "expected object"):
                 client.health()
 
+    def test_pending_cancellation_is_optional_on_legacy_servers(self):
+        from asr_client import ASRClient
+        with _fake_server(lambda payload: {"status": "requested"}) as endpoint:
+            client = ASRClient(endpoint)
+            self.addCleanup(client.close)
+            self.assertTrue(client.cancel_request("request-id"))
+        with _fake_server(lambda payload: {"error": "not found"}, status=404) as endpoint:
+            client = ASRClient(endpoint)
+            self.addCleanup(client.close)
+            self.assertFalse(client.cancel_request("request-id"))
+
     def test_client_posts_transcribe_request_and_decodes_result(self):
         seen = []
 
@@ -108,6 +119,25 @@ class ASRClientTests(unittest.TestCase):
                 )
 
         self.assertIn("HTTP 500", str(raised.exception))
+        self.assertIn(": bad", str(raised.exception))
+        self.assertFalse(raised.exception.safe_to_fallback)
+
+    def test_http_error_detail_is_bounded_and_malformed_bodies_are_not_shown(self):
+        from asr_client import ASRClient, ASRClientError
+        request = TranscribeRequest(audio=[], model_repo="repo")
+        bodies = (b"<html>proxy failure</html>", b"\xff", b"[]", b'{"error": {"secret": "value"}}')
+        for body in bodies:
+            client = ASRClient()
+            with patch.object(client, "_post_bytes", return_value=(503, body)):
+                with self.assertRaisesRegex(ASRClientError, "^ASR server HTTP 503$"):
+                    client.transcribe(request)
+        client = ASRClient()
+        body = json.dumps({"error": "decoder\nfailed " + "x" * 1000}).encode()
+        with patch.object(client, "_post_bytes", return_value=(500, body)):
+            with self.assertRaises(ASRClientError) as raised:
+                client.transcribe(request)
+        self.assertNotIn("\n", str(raised.exception))
+        self.assertLessEqual(len(str(raised.exception)), len("ASR server HTTP 500: ") + 500)
 
     def test_client_retries_transcribe_after_dropped_connection(self):
         from asr_client import ASRClient

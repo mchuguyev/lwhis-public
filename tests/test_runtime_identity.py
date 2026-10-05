@@ -39,6 +39,19 @@ class RuntimeIdentityTests(unittest.TestCase):
         self.assertNotEqual(first["build_id"], second["build_id"])
         self.assertEqual(first["contract_id"], second["contract_id"])
 
+    def test_asr_build_ignores_hud_and_auxiliary_tools_but_tracks_server_code(self):
+        def server():
+            return identity.source_identity(self.root, product="asr", common_root=self.common)
+        first = server()
+        for name in ("dictation_feedback.py", "dictation_app.py", "tools/app_icons.py"):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("# Client-only update")
+            self.assertEqual(server()["build_id"], first["build_id"])
+            self.assertEqual(server()["contract_id"], first["contract_id"])
+        (self.root / "asr_scheduler.py").write_text("# Queue update")
+        self.assertNotEqual(server()["build_id"], first["build_id"])
+
     def test_contract_and_common_changes_are_detected(self):
         for path in (self.root / "asr_transport.py", self.common / "audio.py"):
             first = self.source()

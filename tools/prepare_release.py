@@ -31,7 +31,7 @@ def release_commands(root, live):
     return commands
 
 
-def inspect_runtime(identity, *, endpoint=None):
+def inspect_runtime(identity, *, endpoint=None, expected_server=None):
     client = ASRClient(endpoint or asr_server_endpoint(), timeout=1)
     try:
         health = client.health()
@@ -39,7 +39,7 @@ def inspect_runtime(identity, *, endpoint=None):
         return {"status": "unavailable", "detail": str(exc), "idle": False}
     finally:
         client.close()
-    compatibility = server_compatibility(health, identity, expected_server=identity)
+    compatibility = server_compatibility(health, identity, expected_server=expected_server or identity)
     return {"status": compatibility.status, "detail": compatibility.detail,
             "idle": server_is_idle(health), "runtime": health.get("runtime")}
 
@@ -80,7 +80,7 @@ def main(argv=None):
             if source_identity(root, product=identities[str(root)]["product"]) != identities[str(root)]:
                 print("Sources changed during verification; run again.", file=sys.stderr)
                 return 1
-    runtime = inspect_runtime(identities[str(ROOT)])
+    runtime = inspect_runtime(identities[str(ROOT)], expected_server=source_identity(ROOT, product="asr"))
     print(json.dumps({"verified": not args.runtime_only, "release": not args.allow_dirty and not args.runtime_only,
                       "sources": {root.name: identities[str(root)] for root in roots}, "asr": runtime}, indent=2))
     print("No processes were stopped. Before activation, quit both apps and wait for all ASR work to finish.")

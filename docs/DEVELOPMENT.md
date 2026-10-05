@@ -17,6 +17,7 @@ The sibling `../lwhis-live` repository owns Live Transcriber.
 
 ```bash
 scripts/run_tests.sh
+bash scripts/test_native_ui.sh
 scripts/build_app.sh
 scripts/audit_public_repo.sh
 ```
@@ -63,3 +64,15 @@ Do not write settings, logs, locks, or debug captures into the source tree. Use 
 - the local `venv`
 
 Generated `.app` bundles are ignored by git.
+
+Bootstrap and bundle replacement refuse to proceed while Dictation, Live, or ASR
+is running. A build is signed and smoke-tested in a separate sibling bundle before
+activation; a failed build keeps the existing app. These source-first bundles still
+load the repository and shared venv, so source/dependency updates also require an
+idle maintenance window. The guard is not an OS-wide lock: do not launch either app
+while an update is in progress.
+
+Native AppKit layout tests are opt-in. Run `bash scripts/test_native_ui.sh` in a
+macOS desktop session with a built bundle. The native accessory launcher avoids
+the generic Python Dock icon; panels stay offscreen and activation is prohibited.
+Ordinary unit-test discovery never initializes a GUI application for these tests.
