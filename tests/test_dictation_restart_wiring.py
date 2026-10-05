@@ -115,7 +115,7 @@ class DictationRestartWiringTests(unittest.TestCase):
 
         copy_item = 'rumps.MenuItem("📋 Copy Last Dictation", callback=self._on_copy_last_dictation)'
         self.assertEqual(source.count(copy_item), 1)
-        dictation_menu_index = source.index("self._make_dictation_menu(input_devices)")
+        dictation_menu_index = source.index("self._make_dictation_menu(input_devices, devices)")
         copy_index = source.index(copy_item)
         accessibility_index = source.index(
             'rumps.MenuItem("🔐 Accessibility Permission", callback=self._on_paste_permission)'

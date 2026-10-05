@@ -8,6 +8,37 @@ from tests.test_dictation_session import app_method
 
 
 class LastDictationWiringTests(unittest.TestCase):
+    def test_copy_uses_paste_cue_and_silent_notification_only_after_success(self):
+        clipboard = Mock(return_value=True)
+        cue = Mock()
+        notification = Mock()
+        app = SimpleNamespace(
+            _last_dictation_text="Recognized words.", _log=Mock(),
+            _app_mode=SimpleNamespace(app_name="LWhis Dictation"),
+        )
+        copy_last = app_method("_on_copy_last_dictation", {
+            "copy_text_to_clipboard": clipboard,
+            "play_audio_cue_async": cue,
+            "AUDIO_CUE_TEXT_PASTED": "text_pasted",
+            "rumps": SimpleNamespace(notification=notification),
+            "copied_dictation_notification_message": lambda text: f"Copied text:\n{text}",
+        })
+
+        copy_last(app, None)
+        clipboard.assert_called_once_with("Recognized words.", log=app._log)
+        cue.assert_called_once_with("text_pasted")
+        notification.assert_called_once_with(
+            "LWhis Dictation", "Dictation copied", "Copied text:\nRecognized words.", sound=False,
+        )
+
+        clipboard.reset_mock(return_value=True)
+        clipboard.return_value = False
+        cue.reset_mock()
+        notification.reset_mock()
+        copy_last(app, None)
+        cue.assert_not_called()
+        notification.assert_not_called()
+
     def test_save_runs_after_paste_and_preserves_text_when_paste_fails(self):
         for inserted in (True, False):
             with self.subTest(inserted=inserted):
@@ -90,6 +121,8 @@ class MenuItem:
         self.title = title
         self.callback = callback
         self.children = []
+        self.enabled = True
+        self._menuitem = self
 
     def add(self, item):
         self.children.append(item)
@@ -99,6 +132,9 @@ class MenuItem:
 
     def clear(self):
         self.children.clear()
+
+    def setEnabled_(self, enabled):
+        self.enabled = bool(enabled)
 
 
 class DictationMenuLayoutTests(unittest.TestCase):
@@ -133,11 +169,27 @@ class DictationMenuLayoutTests(unittest.TestCase):
         app = self.make_app("Restored text")
         items = app._make_menu_items(devices=[])
         index = items.index(app._copy_last_item)
-        self.assertIsNone(items[index - 1])
+        self.assertEqual(index, 0)
         self.assertIsNone(items[index + 1])
         self.assertTrue(items[index + 2].title.endswith("Settings"))
         self.assertTrue(any("Model:" in item.title for item in items[index + 2].children if item))
         self.assertIs(app._copy_last_item.callback, app._on_copy_last_dictation)
+
+    def test_settings_group_input_last_dictation_and_diagnostics(self):
+        app = self.make_app("")
+        items = app._make_menu_items(devices=[])
+        settings = next(item for item in items if item and item.title == "⚙️ Settings")
+        titles = [item.title if item else None for item in settings.children]
+        self.assertEqual(titles, [
+            "Input: Default", "🧠 Model: Turbo", "Audio During Dictation",
+            "  Include Debug Details", None,
+            "Reveal Last Dictation", "Retry Last Dictation", None,
+            "Readiness", "Last Issue", "🔐 Accessibility Permission",
+        ])
+        self.assertEqual(settings.children[0].children[0].title, "✓ Default")
+        self.assertIn(app._issue_menu, settings.children)
+        self.assertFalse(app._issue_menu.enabled)
+        self.assertEqual(app._issue_menu.children, [])
 
     def test_permission_is_in_settings_and_restart_has_its_own_group(self):
         app = self.make_app("Restored text")
@@ -147,7 +199,7 @@ class DictationMenuLayoutTests(unittest.TestCase):
             item for item in settings.children
             if item and item.title == "🔐 Accessibility Permission"
         )
-        self.assertIsNone(settings.children[settings.children.index(permission) - 1])
+        self.assertIs(settings.children[settings.children.index(permission) - 1], app._issue_menu)
         self.assertNotIn(permission, items)
         restart = next(item for item in items if item and item.title == "↻ Restart")
         self.assertIsNone(items[items.index(restart) - 1])
@@ -164,18 +216,25 @@ class DictationMenuLayoutTests(unittest.TestCase):
         app_method("_poll_feedback_state", {"time": time})(app)
         self.assertIs(app._copy_last_item.callback, app._on_copy_last_dictation)
 
-    def test_last_issue_is_visible_at_top_level_with_full_wrapped_detail(self):
+    def test_last_issue_is_nested_and_enabled_with_full_wrapped_detail(self):
         app = self.make_app("")
         detail = "A diagnostic explanation. " * 10 + "Check the microphone connection."
         app._last_issue = ("12:34:56", "Microphone unavailable", detail)
         items = app._make_menu_items(devices=[])
-        self.assertIn(app._issue_menu, items)
+        settings = next(item for item in items if item and item.title == "⚙️ Settings")
+        self.assertIn(app._issue_menu, settings.children)
+        self.assertNotIn(app._issue_menu, items)
+        self.assertTrue(app._issue_menu.enabled)
         self.assertEqual(app._issue_menu.title, "Last Issue: Microphone unavailable")
         lines = [item.title for item in app._issue_menu.children if item]
         self.assertIn("Check the microphone connection.", " ".join(lines))
         self.assertEqual(app._issue_menu.children[-1].callback, app._on_copy_issue_details)
         app._make_menu_items(devices=[])
-        self.assertNotIn("No issues this session", [item.title for item in app._issue_menu.children if item])
+        self.assertTrue(app._issue_menu.enabled)
+        app._last_issue = None
+        app._refresh_issue_menu()
+        self.assertFalse(app._issue_menu.enabled)
+        self.assertEqual(app._issue_menu.children, [])
 
 
 if __name__ == "__main__":

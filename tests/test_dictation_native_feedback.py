@@ -93,14 +93,19 @@ class NativeDictationFeedbackTests(unittest.TestCase):
 
         AppKit.NSApplication.sharedApplication().setActivationPolicy_(
             AppKit.NSApplicationActivationPolicyProhibited)
-        app = SimpleNamespace(_last_issue=("12:34:56", "Paste failed", "Use Copy Last Dictation, then paste manually."),
-                              _on_copy_issue_details=lambda _: None)
+        app = SimpleNamespace(
+            _last_issue=("12:34:56", "Paste failed", "Use Copy Last Dictation, then paste manually."),
+            _on_copy_issue_details=lambda _: None,
+        )
         for name in ("_make_submenu", "_make_issue_menu", "_refresh_issue_menu"):
             setattr(app, name, MethodType(app_method(name, {"rumps": rumps}), app))
-        app._make_issue_menu()
+        issue_menu = app._make_issue_menu()
+        self.assertIs(issue_menu, app._issue_menu)
         self.assertEqual(app._issue_menu.title, "Last Issue: Text could not be pasted")
+        self.assertTrue(app._issue_menu._menuitem.isEnabled())
         self.assertEqual(app._issue_menu._menu.numberOfItems(), 4)
         app._last_issue = None
         app._refresh_issue_menu()
-        self.assertEqual(app._issue_menu._menu.numberOfItems(), 1)
-        self.assertEqual(app._issue_menu._menu.itemAtIndex_(0).title(), "No issues this session")
+        self.assertEqual(app._issue_menu.title, "Last Issue")
+        self.assertFalse(app._issue_menu._menuitem.isEnabled())
+        self.assertEqual(app._issue_menu._menu.numberOfItems(), 0)

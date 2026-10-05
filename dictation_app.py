@@ -603,12 +603,9 @@ class LWhisDictation(rumps.App):
         if not self._copy_last_enabled:
             self._copy_last_item.set_callback(None)
         items = [
-            rumps.MenuItem(f"🎙️ Dictation: {self._dictation_input_name(devices)}"),
-            None,
             self._copy_last_item,
             None,
-            self._make_dictation_menu(input_devices),
-            self._make_issue_menu(),
+            self._make_dictation_menu(input_devices, devices),
             rumps.MenuItem("⌨️ Shortcuts", callback=self._on_shortcuts_help),
             None,
             rumps.MenuItem("↻ Restart", callback=self._on_restart),
@@ -652,7 +649,7 @@ class LWhisDictation(rumps.App):
             children.append(item)
         return self._make_submenu(title, children)
 
-    def _make_dictation_menu(self, input_devices):
+    def _make_dictation_menu(self, input_devices, devices):
         audio_items = []
         for mode in AUDIO_MODES:
             label = ("✓ " if mode == self._audio_mode else "  ") + AUDIO_MODE_LABELS[mode]
@@ -664,15 +661,21 @@ class LWhisDictation(rumps.App):
         self._retry_last_enabled = False
         self._refresh_retry_last_item()
         return self._make_submenu("⚙️ Settings", [
-            self._make_input_submenu("Input", input_devices, self._dictation_input_index, self._on_dictation_input_select),
+            self._make_input_submenu(
+                f"Input: {self._dictation_input_name(devices)}",
+                input_devices,
+                self._dictation_input_index,
+                self._on_dictation_input_select,
+            ),
             self._make_model_submenu(f"🧠 Model: {dictation_model_label(self._dictation_model_key)}"),
             self._make_submenu("Audio During Dictation", audio_items),
-            None,
             rumps.MenuItem(debug_label, callback=self._on_dictation_debug_toggle),
+            None,
             rumps.MenuItem("Reveal Last Dictation", callback=self._on_dictation_debug_reveal),
             self._retry_last_item,
-            self._make_readiness_menu(),
             None,
+            self._make_readiness_menu(),
+            self._make_issue_menu(),
             rumps.MenuItem("🔐 Accessibility Permission", callback=self._on_paste_permission),
         ])
 
@@ -761,8 +764,7 @@ class LWhisDictation(rumps.App):
             return
         self._issue_menu.clear()
         if issue is None:
-            self._issue_menu.title = "Last Issue: None"
-            self._issue_menu.add(rumps.MenuItem("No issues this session"))
+            self._issue_menu.title = "Last Issue"
         else:
             stamp, summary, detail = issue
             title, _ = issue_hud_message(summary, detail)
@@ -772,6 +774,7 @@ class LWhisDictation(rumps.App):
                 self._issue_menu.add(rumps.MenuItem(line))
             self._issue_menu.add(rumps.separator)
             self._issue_menu.add(rumps.MenuItem("Copy Issue Details", callback=self._on_copy_issue_details))
+        self._issue_menu._menuitem.setEnabled_(issue is not None)
         self._displayed_issue = issue
 
     def _report_dictation_issue(self, summary, detail, *, show_hud=True):
@@ -916,11 +919,13 @@ class LWhisDictation(rumps.App):
         if not self._last_dictation_text:
             return
         if copy_text_to_clipboard(self._last_dictation_text, log=self._log):
+            play_audio_cue_async(AUDIO_CUE_TEXT_PASTED)
             try:
                 rumps.notification(
                     self._app_mode.app_name,
                     "Dictation copied",
                     copied_dictation_notification_message(self._last_dictation_text),
+                    sound=False,
                 )
             except Exception:
                 pass
