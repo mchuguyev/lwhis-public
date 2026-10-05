@@ -55,6 +55,38 @@ These policies apply to Dictation and Live requests through the shared server.
 
 ## Restarting
 
+Prepare a coordinated source release from the Dictation repository:
+
+```bash
+venv/bin/python tools/prepare_release.py
+```
+
+This runs both test suites, shared drift validation and the public-source audit.
+It checks that production sources did not change during verification, then
+reports each source build and the running ASR build. It does not pull, publish,
+download models, modify the clipboard or stop processes. Use `--live PATH` for a
+custom Live checkout, `--standalone` without Live, or `--allow-dirty` for development
+verification that is explicitly not labeled a release.
+
+`/health.runtime` contains protocol version 1, content-based build and shared
+contract IDs, an optional Git revision, PID and start time. These values are
+captured once when the server starts; updating source files does not make an old
+process claim to run the new build. Public snapshots and private checkouts with
+identical runtime sources share content IDs, regardless of Git history. These
+are source identities, not signatures or attestations of installed dependencies.
+The metadata is additive; older clients continue to work. Missing metadata means
+"unknown", not "compatible". Diagnostics do not add a health request to dictation.
+
+After explicitly activating an update while both products are idle, verify it:
+
+```bash
+venv/bin/python tools/prepare_release.py --runtime-only --require-running
+```
+
+This exits nonzero for an unreachable, unversioned, mismatched or stale server.
+An idle scheduler is only an observation, not a restart lock. Quit both clients
+before stopping a shared server so recording or offline work cannot race restart.
+
 Before restarting after coordinated Live/Dictation changes, run both product
 test suites and the shared drift checker. The server-owned integration suite
 also exercises Dictation, Live streaming/local agreement/stabilizer, and Live

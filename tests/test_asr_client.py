@@ -17,6 +17,29 @@ from asr_transport import (
 
 
 class ASRClientTests(unittest.TestCase):
+    def test_health_is_a_passive_get_and_accepts_legacy_metadata(self):
+        from asr_client import ASRClient
+
+        seen = []
+        def handle(payload):
+            seen.append(payload)
+            return {"status": "ok"}
+
+        with _fake_server(handle) as endpoint:
+            client = ASRClient(endpoint)
+            self.addCleanup(client.close)
+            self.assertEqual(client.health(), {"status": "ok"})
+        self.assertEqual(seen, [{"path": "/health"}])
+
+    def test_health_rejects_malformed_response(self):
+        from asr_client import ASRClient, ASRClientError
+
+        with _fake_server(lambda payload: []) as endpoint:
+            client = ASRClient(endpoint)
+            self.addCleanup(client.close)
+            with self.assertRaisesRegex(ASRClientError, "expected object"):
+                client.health()
+
     def test_client_posts_transcribe_request_and_decodes_result(self):
         seen = []
 

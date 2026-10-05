@@ -123,14 +123,20 @@ class DictationQualityTests(unittest.TestCase):
             "Greedy",
         )
 
-    def test_short_fast_quality_fallback_skips_subsecond_audio(self):
-        self.assertEqual(DICTATION_SHORT_FAST_QUALITY_FALLBACK_MIN_AUDIO_SECONDS, 1.0)
+    def test_short_fast_quality_fallback_skips_audio_below_speech_gate_minimum(self):
+        self.assertEqual(DICTATION_SHORT_FAST_QUALITY_FALLBACK_MIN_AUDIO_SECONDS, 0.25)
         self.assertFalse(
             should_run_short_fast_quality_fallback(
                 DICTATION_TRANSCRIBE_PROFILE_SHORT_FAST,
                 DICTATION_SHORT_FAST_QUALITY_FALLBACK_MIN_AUDIO_SECONDS - 0.01,
             )
         )
+
+    def test_short_fast_quality_fallback_includes_subsecond_speech(self):
+        for duration in (0.25, 0.69, 0.768, 0.92, 0.95):
+            self.assertTrue(should_run_short_fast_quality_fallback("short_fast", duration))
+        for duration in (0, -1, float("inf"), float("nan"), None, "invalid"):
+            self.assertFalse(should_run_short_fast_quality_fallback("short_fast", duration))
 
     def test_short_fast_quality_fallback_allows_longer_short_audio(self):
         self.assertTrue(

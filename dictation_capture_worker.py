@@ -75,13 +75,16 @@ def _emit_chunk(chunk):
     )
 
 
-def _run_query_devices(_args):
+def _run_query_devices(args):
     try:
         devices = [_json_safe(dict(device)) for device in sd.query_devices()]
+        metadata = {}
+        if args.include_default_input:
+            metadata["default_input"] = int(sd.default.device[0])
     except Exception as exc:
         _emit("error", message=str(exc))
         return 1
-    _emit("devices", devices=devices)
+    _emit("devices", devices=devices, **metadata)
     return 0
 
 
@@ -167,7 +170,8 @@ def _make_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    subparsers.add_parser("query-devices")
+    query = subparsers.add_parser("query-devices")
+    query.add_argument("--include-default-input", action="store_true")
 
     capture = subparsers.add_parser("capture")
     capture.add_argument("--sample-rate", type=int, required=True)

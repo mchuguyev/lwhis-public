@@ -11,6 +11,8 @@ from dictation_language import DICTATION_LANGUAGE_ENGLISH, dictation_language_fl
 HUD_WIDTH = 188.0
 HUD_LISTENING_TIMER_WIDTH = 224.0
 HUD_HEIGHT = 30.0
+HUD_ERROR_WIDTH = 360.0
+HUD_ERROR_HEIGHT = 88.0
 HUD_GAP = 8.0
 HUD_MIN_WIDTH = 112.0
 HUD_HORIZONTAL_PADDING = 12.0
@@ -39,7 +41,7 @@ HUD_LABELS = {
     HUD_STATE_PROCESSING: "✍️ Transcribing...",
     HUD_STATE_RESTARTING: "🎙 Restarting...",
     HUD_STATE_LOADING: "🎙 Loading...",
-    HUD_STATE_ERROR: "Error: see menu",
+    HUD_STATE_ERROR: "Dictation failed",
 }
 HUD_STYLES = {
     HUD_STATE_ERROR: {
@@ -81,6 +83,8 @@ def hud_frame_near_rect(anchor_rect, screen_rect, *, size=(HUD_WIDTH, HUD_HEIGHT
     ax, ay, aw, ah = [float(value) for value in anchor_rect]
     sx, sy, sw, sh = [float(value) for value in screen_rect]
     width, height = [float(value) for value in size]
+    width = min(width, max(1.0, sw - 2.0 * gap))
+    height = min(height, max(1.0, sh - 2.0 * gap))
     x = min(max(ax, sx + gap), sx + sw - width - gap)
     y_above = ay + ah + gap
     y_below = ay - height - gap
@@ -180,6 +184,8 @@ def hud_size_for_state(
     label_text_width=None,
     timer_text_width=None,
 ):
+    if state == HUD_STATE_ERROR:
+        return (HUD_ERROR_WIDTH, HUD_ERROR_HEIGHT)
     label_text = hud_label_for_state(
         state,
         language_mode=language_mode,
@@ -213,9 +219,12 @@ def hud_label_frame(
     trailing_padding=HUD_TRAILING_PADDING,
     timer_visible=False,
     timer_width=HUD_TIMER_LABEL_MIN_WIDTH,
+    error=False,
 ):
     label_height = min(float(height) - 4.0, 20.0)
     y = max(0.0, (float(height) - label_height) / 2.0 - 2.0)
+    if error:
+        y = max(0.0, float(height) - label_height - 8.0)
     available_width = max(
         1.0,
         float(width) - float(horizontal_padding) - float(trailing_padding),
@@ -231,6 +240,36 @@ def hud_label_frame(
         available_width,
         label_height,
     )
+
+
+def hud_error_detail_frame(width=HUD_ERROR_WIDTH, height=HUD_ERROR_HEIGHT):
+    return (HUD_HORIZONTAL_PADDING, 8.0,
+            max(1.0, width - HUD_HORIZONTAL_PADDING - HUD_TRAILING_PADDING), max(1.0, height - 40.0))
+
+
+def hud_wrapped_error_text(value, *, max_width, max_lines, measure=None):
+    """Fit bounded, word-wrapped error text using the actual display font."""
+    measure = measure or _estimated_label_width
+    remaining = " ".join(str(value or "").split())
+    lines = []
+    while remaining and len(lines) < max_lines:
+        end = 0
+        while end < len(remaining) and measure(remaining[:end + 1]) <= max_width:
+            end += 1
+        if end == len(remaining):
+            lines.append(remaining)
+            remaining = ""
+            break
+        split = remaining.rfind(" ", 0, end + 1)
+        end = split if split > 0 else max(1, end)
+        lines.append(remaining[:end].rstrip())
+        remaining = remaining[end:].lstrip()
+    if remaining and lines:
+        last = lines[-1]
+        while last and measure(last + "...") > max_width:
+            last = last[:-1]
+        lines[-1] = last.rstrip() + "..."
+    return "\n".join(lines)
 
 
 def hud_timer_label_frame(
@@ -454,6 +493,7 @@ class DictationFeedback:
         self._panel = None
         self._label = None
         self._timer_label = None
+        self._detail_label = None
         self._generation = 0
         self._lock = threading.Lock()
         self._pulse_timer = None
@@ -476,8 +516,8 @@ class DictationFeedback:
     def show_loading(self):
         self._request_state(HUD_STATE_LOADING)
 
-    def show_error(self):
-        self._request_state(HUD_STATE_ERROR)
+    def show_error(self, title="Dictation failed", detail="Details are in Last Issue in the menu."):
+        self._request_state(HUD_STATE_ERROR, error_title=title, error_detail=detail)
 
     def hide_processing(self, *, complete=False, wait=False, timeout=HUD_HIDE_WAIT_SECONDS):
         return self._request_state(None, complete=complete, wait=wait, timeout=timeout)
@@ -488,6 +528,8 @@ class DictationFeedback:
         *,
         language_mode=DICTATION_LANGUAGE_ENGLISH,
         processing_expected_seconds=None,
+        error_title=None,
+        error_detail=None,
         complete=False,
         wait=False,
         timeout=HUD_HIDE_WAIT_SECONDS,
@@ -504,6 +546,8 @@ class DictationFeedback:
                 generation,
                 language_mode,
                 processing_expected_seconds=processing_expected_seconds,
+                error_title=error_title,
+                error_detail=error_detail,
                 complete=complete,
                 request_started_at=request_started_at,
             )
@@ -534,6 +578,8 @@ class DictationFeedback:
         language_mode=DICTATION_LANGUAGE_ENGLISH,
         *,
         processing_expected_seconds=None,
+        error_title=None,
+        error_detail=None,
         complete=False,
         request_started_at=None,
     ):
@@ -549,6 +595,8 @@ class DictationFeedback:
             state,
             language_mode=language_mode,
             processing_expected_seconds=processing_expected_seconds,
+            error_title=error_title,
+            error_detail=error_detail,
             request_started_at=request_started_at,
         )
 
@@ -558,6 +606,8 @@ class DictationFeedback:
         *,
         language_mode=DICTATION_LANGUAGE_ENGLISH,
         processing_expected_seconds=None,
+        error_title=None,
+        error_detail=None,
         request_started_at=None,
     ):
         try:
@@ -622,9 +672,23 @@ class DictationFeedback:
                 timer_text_width=timer_text_width,
             )
             point = NSEvent.mouseLocation()
+            screen_rect = _screen_rect_for_point(point, NSScreen, NSMakeRect)
+            width = min(width, max(1.0, screen_rect[2] - 2.0 * HUD_GAP))
+            error = state == HUD_STATE_ERROR
+            if error:
+                available_width = width - HUD_HORIZONTAL_PADDING - HUD_TRAILING_PADDING
+                text = hud_wrapped_error_text(
+                    error_title or text, max_width=available_width, max_lines=1,
+                    measure=lambda value: _measured_text_width(value, label_font, NSString, NSFontAttributeName),
+                )
+                detail_font = NSFont.systemFontOfSize_(12.0)
+                error_detail = hud_wrapped_error_text(
+                    error_detail, max_width=available_width, max_lines=3,
+                    measure=lambda value: _measured_text_width(value, detail_font, NSString, NSFontAttributeName),
+                )
             frame = hud_frame_near_rect(
                 (float(point.x), float(point.y), 1.0, 1.0),
-                _screen_rect_for_point(point, NSScreen, NSMakeRect),
+                screen_rect,
                 size=(width, height),
             )
             if self._panel is None:
@@ -669,6 +733,7 @@ class DictationFeedback:
                             height=height,
                             timer_visible=timer_visible,
                             timer_width=timer_label_width,
+                            error=error,
                         )
                     )
                 )
@@ -734,10 +799,29 @@ class DictationFeedback:
                             height=height,
                             timer_visible=timer_visible,
                             timer_width=timer_label_width,
+                            error=error,
                         )
                     )
                 )
                 self._label.setStringValue_(text)
+            if error and self._detail_label is None:
+                detail_label = NSTextField.alloc().initWithFrame_(NSMakeRect(*hud_error_detail_frame(width, height)))
+                detail_label.setBezeled_(False)
+                detail_label.setDrawsBackground_(False)
+                detail_label.setEditable_(False)
+                detail_label.setSelectable_(False)
+                detail_label.setFont_(detail_font)
+                detail_label.setTextColor_(NSColor.whiteColor().colorWithAlphaComponent_(0.96))
+                detail_label.cell().setUsesSingleLineMode_(False)
+                detail_label.cell().setWraps_(True)
+                detail_label.cell().setScrollable_(False)
+                self._panel.contentView().addSubview_(detail_label)
+                self._detail_label = detail_label
+            if self._detail_label is not None:
+                self._detail_label.setHidden_(not error)
+                if error:
+                    self._detail_label.setFrame_(NSMakeRect(*hud_error_detail_frame(width, height)))
+                    self._detail_label.setStringValue_(error_detail or "")
             if self._timer_label is not None:
                 self._timer_label.setFrame_(
                     NSMakeRect(

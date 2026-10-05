@@ -50,9 +50,11 @@ def query_devices_with_worker(
     command=None,
     timeout_seconds,
     run=subprocess.run,
+    include_default_input=False,
 ):
+    query_args = ["query-devices"] + (["--include-default-input"] if include_default_input else [])
     completed = run(
-        list(command or dictation_capture_worker_command()) + ["query-devices"],
+        list(command or dictation_capture_worker_command()) + query_args,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -60,16 +62,20 @@ def query_devices_with_worker(
         check=False,
     )
     devices = None
+    default_input = None
     for line in (completed.stdout or "").splitlines():
         event = parse_worker_event_line(line)
         if event.get("type") == "devices":
             devices = list(event.get("devices") or [])
+            default_input = event.get("default_input")
         if event.get("type") == "error":
             raise RuntimeError(event.get("message") or "worker device query failed")
     if completed.returncode != 0:
         stderr = (completed.stderr or "").strip()
         raise RuntimeError(stderr or f"worker exited with {completed.returncode}")
     if devices is not None:
+        if include_default_input:
+            return {"devices": devices, "default_input": default_input}
         return devices
     raise RuntimeError("worker did not return devices")
 

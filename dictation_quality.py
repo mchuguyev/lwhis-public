@@ -1,6 +1,7 @@
 """Single source of truth for ordinary dictation transcription quality."""
 
 from dataclasses import dataclass
+import math
 
 from asr import ASR_PRIORITY_HIGH, TranscribeRequest
 from asr_result_filter import (
@@ -31,7 +32,7 @@ DICTATION_WORD_TIMESTAMPS = True
 DICTATION_TRANSCRIBE_PROFILE_QUALITY = "quality"
 DICTATION_TRANSCRIBE_PROFILE_SHORT_FAST = "short_fast"
 DICTATION_SHORT_FAST_AUDIO_SECONDS = 3.0
-DICTATION_SHORT_FAST_QUALITY_FALLBACK_MIN_AUDIO_SECONDS = 1.0
+DICTATION_SHORT_FAST_QUALITY_FALLBACK_MIN_AUDIO_SECONDS = 0.25
 
 
 @dataclass(frozen=True)
@@ -87,7 +88,9 @@ def should_run_short_fast_quality_fallback(profile, audio_duration_seconds):
         duration = float(audio_duration_seconds)
     except (TypeError, ValueError):
         return False
-    return duration >= DICTATION_SHORT_FAST_QUALITY_FALLBACK_MIN_AUDIO_SECONDS
+    # The caller has already gated acoustic speech activity. A subsecond reply
+    # needs recovery just as much as a longer phrase after a rejected fast pass.
+    return math.isfinite(duration) and duration >= DICTATION_SHORT_FAST_QUALITY_FALLBACK_MIN_AUDIO_SECONDS
 
 
 def dictation_result_keep_decision(

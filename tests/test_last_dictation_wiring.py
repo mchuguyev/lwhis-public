@@ -97,6 +97,9 @@ class MenuItem:
     def set_callback(self, callback):
         self.callback = callback
 
+    def clear(self):
+        self.children.clear()
+
 
 class DictationMenuLayoutTests(unittest.TestCase):
     def make_app(self, text):
@@ -109,13 +112,16 @@ class DictationMenuLayoutTests(unittest.TestCase):
             _last_dictation_text=text, _dictation_input_name=lambda _: "Default",
             _audio_mode="duck", _dictation_input_index=None, _dictation_model_key="turbo",
             _dictation_debug_capture=False,
+            _last_issue=None,
+            _make_readiness_menu=lambda: MenuItem("Readiness"), _refresh_readiness_menu=Mock(),
         )
         for name in ("_on_copy_last_dictation", "_on_shortcuts_help", "_on_paste_permission",
                      "_on_restart", "_on_quit", "_on_audio_mode_select", "_on_dictation_debug_toggle",
-                     "_on_dictation_debug_reveal", "_on_dictation_input_select", "_on_dictation_model_select"):
+                     "_on_dictation_debug_reveal", "_on_dictation_input_select", "_on_dictation_model_select",
+                     "_on_copy_issue_details"):
             setattr(app, name, Mock())
         for name in ("_make_menu_items", "_make_submenu", "_make_dictation_menu",
-                     "_make_model_submenu", "_make_input_submenu", "_make_issue_menu"):
+                     "_make_model_submenu", "_make_input_submenu", "_make_issue_menu", "_refresh_issue_menu"):
             setattr(app, name, MethodType(app_method(name, scope), app))
         return app
 
@@ -139,6 +145,19 @@ class DictationMenuLayoutTests(unittest.TestCase):
         app._recording = app._processing = app._shutdown_requested = False
         app_method("_poll_feedback_state", {"time": time})(app)
         self.assertIs(app._copy_last_item.callback, app._on_copy_last_dictation)
+
+    def test_last_issue_is_visible_at_top_level_with_full_wrapped_detail(self):
+        app = self.make_app("")
+        detail = "A diagnostic explanation. " * 10 + "Check the microphone connection."
+        app._last_issue = ("12:34:56", "Microphone unavailable", detail)
+        items = app._make_menu_items(devices=[])
+        self.assertIn(app._issue_menu, items)
+        self.assertEqual(app._issue_menu.title, "Last Issue: Microphone unavailable")
+        lines = [item.title for item in app._issue_menu.children if item]
+        self.assertIn("Check the microphone connection.", " ".join(lines))
+        self.assertEqual(app._issue_menu.children[-1].callback, app._on_copy_issue_details)
+        app._make_menu_items(devices=[])
+        self.assertNotIn("No issues this session", [item.title for item in app._issue_menu.children if item])
 
 
 if __name__ == "__main__":

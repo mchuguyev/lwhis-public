@@ -68,6 +68,9 @@ from dictation_feedback import (
     hud_estimated_processing_seconds,
 )
 from dictation_help import show_dictation_shortcuts_help
+from dictation_issues import issue_hud_message, issue_menu_lines, unrecognized_dictation_detail
+from dictation_readiness import READINESS_KEYS, collect_readiness, readiness_details
+from lwhis_common.runtime_identity import capture_runtime_identity
 from dictation_processing_estimate import (
     DICTATION_PROCESSING_STATS_SETTINGS_KEY,
     DICTATION_REWARM_EXTRA_DEFAULT_SECONDS,
@@ -161,7 +164,7 @@ DICTATION_CAPTURE_WORKER_STOP_TIMEOUT_SECONDS = 2.0
 DICTATION_CAPTURE_WORKER_TERMINATE_TIMEOUT_SECONDS = 0.5
 RESTART_QUIT_DELAY_SECONDS = 1.0
 AUDIO_DEVICE_QUERY_TIMEOUT_SECONDS = 2.0
-DICTATION_ERROR_HUD_SECONDS = 3.0
+DICTATION_ERROR_HUD_SECONDS = 8.0
 
 
 class LWhisDictation(rumps.App):
@@ -223,6 +226,15 @@ class LWhisDictation(rumps.App):
         self._issue_until = None
         self._model_menu_items = []
         self._model_menu_busy = None
+        self._readiness_running = False
+        self._readiness_items = ()
+        self._readiness_context = None
+        self._readiness_stamp = None
+        try:
+            self._runtime_identity = capture_runtime_identity(APP_DIR, product="dictation")
+        except Exception as exc:
+            self._runtime_identity = None
+            self._log(f"[dictation] startup identity unavailable: {exc}")
         self._audio_ducker = AudioDucker(
             state_path=AUDIO_STATE_FILE,
             log=self._log,
@@ -566,6 +578,7 @@ class LWhisDictation(rumps.App):
             self._copy_last_item,
             None,
             self._make_dictation_menu(input_devices),
+            self._make_issue_menu(),
             rumps.MenuItem("⌨️ Shortcuts", callback=self._on_shortcuts_help),
             rumps.MenuItem("🔐 Accessibility Permission", callback=self._on_paste_permission),
             rumps.MenuItem("🔄 Restart LWhis", callback=self._on_restart),
@@ -622,17 +635,105 @@ class LWhisDictation(rumps.App):
             None,
             rumps.MenuItem(debug_label, callback=self._on_dictation_debug_toggle),
             rumps.MenuItem("Reveal Last Dictation", callback=self._on_dictation_debug_reveal),
-            self._make_issue_menu(),
+            self._make_readiness_menu(),
         ])
 
+    def _make_readiness_menu(self):
+        self._readiness_display_key = None
+        self._readiness_check_item = rumps.MenuItem("Check Now", callback=self._on_check_readiness)
+        self._readiness_rows = [rumps.MenuItem(f"{name}: Not checked") for name in READINESS_KEYS]
+        self._readiness_copy_item = rumps.MenuItem("Copy Check Details")
+        self._readiness_menu = self._make_submenu("Readiness", [
+            self._readiness_check_item, None, *self._readiness_rows, None, self._readiness_copy_item,
+        ])
+        self._refresh_readiness_menu()
+        return self._readiness_menu
+
+    def _current_readiness_context(self):
+        return (self._dictation_model_key, self._dictation_input_index)
+
+    def _refresh_readiness_menu(self):
+        busy = self._recording or self._processing or self._shutdown_requested
+        key = (busy, self._readiness_running, self._current_readiness_context(),
+               self._readiness_context, self._readiness_items, self._readiness_stamp)
+        if key == self._readiness_display_key:
+            return
+        self._readiness_display_key = key
+        self._readiness_check_item.title = "Checking..." if self._readiness_running else "Check Now"
+        self._readiness_check_item.set_callback(None if busy or self._readiness_running else self._on_check_readiness)
+        stale = self._readiness_context != self._current_readiness_context()
+        items = () if stale else self._readiness_items
+        self._readiness_menu.title = (f"Readiness: checked {self._readiness_stamp}"
+                                      if items else "Readiness")
+        for row, name, result in zip(self._readiness_rows, READINESS_KEYS, items or (None,) * len(READINESS_KEYS)):
+            row.title = result.title if result else f"{name}: Not checked"
+            row._menuitem.setToolTip_(result.detail if result else None)
+        self._readiness_copy_item.set_callback(self._on_copy_readiness if items else None)
+
+    def _on_copy_readiness(self, _):
+        if self._readiness_context == self._current_readiness_context() and self._readiness_items:
+            copy_text_to_clipboard(readiness_details(self._readiness_items), log=self._log)
+
+    def _on_check_readiness(self, _):
+        if self._readiness_running or self._recording or self._processing or self._shutdown_requested:
+            return
+        context = self._current_readiness_context()
+        model_key, input_index = context
+        generation = self._dictation_capture_generation
+        worker_command = self._dictation_capture_worker_command()
+        self._readiness_running = True
+        self._refresh_readiness_menu()
+
+        def probe():
+            try:
+                items = collect_readiness(
+                    app_root=APP_DIR, running_identity=self._runtime_identity,
+                    model_repo=MODELS[model_key], input_index=input_index, worker_command=worker_command,
+                )
+            except Exception as exc:
+                self._log(f"[dictation] readiness check failed: {exc}")
+                items = ()
+
+            def finish():
+                self._readiness_running = False
+                if self._shutdown_requested:
+                    return
+                if (context == self._current_readiness_context()
+                        and generation == self._dictation_capture_generation):
+                    self._readiness_items = items
+                    self._readiness_context = context
+                    self._readiness_stamp = time.strftime("%H:%M:%S")
+                    self._log("[dictation] readiness check\n" + readiness_details(items))
+                self._refresh_readiness_menu()
+
+            on_main_thread(finish)
+
+        threading.Thread(target=probe, name="lwhis-readiness", daemon=True).start()
+
     def _make_issue_menu(self):
-        self._issue_detail_item = rumps.MenuItem("No issues this session")
-        self._issue_copy_item = rumps.MenuItem("Copy Issue Details")
-        self._issue_menu = self._make_submenu(
-            "Last Issue", [self._issue_detail_item, self._issue_copy_item],
-        )
-        self._displayed_issue = None
+        self._issue_menu = self._make_submenu("Last Issue", [rumps.MenuItem("No issues this session")])
+        self._displayed_issue = object()
+        self._refresh_issue_menu()
         return self._issue_menu
+
+    def _refresh_issue_menu(self):
+        issue = self._last_issue
+        if issue is self._displayed_issue:
+            return
+        self._issue_menu.clear()
+        if issue is None:
+            self._issue_menu.title = "Last Issue: None"
+            self._issue_menu.add(rumps.MenuItem("No issues this session"))
+        else:
+            stamp, summary, detail = issue
+            title, _ = issue_hud_message(summary, detail)
+            self._issue_menu.title = f"Last Issue: {title}"
+            self._issue_menu.add(rumps.MenuItem(f"{stamp}: {summary}"))
+            for line in issue_menu_lines(detail):
+                self._issue_menu.add(rumps.MenuItem(line))
+            self._issue_menu.add(rumps.separator)
+            self._issue_menu.add(rumps.MenuItem("Copy Issue Details", callback=self._on_copy_issue_details))
+        self._displayed_issue = issue
 
     def _report_dictation_issue(self, summary, detail, *, show_hud=True):
         issue = (time.strftime("%H:%M:%S"), summary, str(detail))
@@ -641,13 +742,16 @@ class LWhisDictation(rumps.App):
         self._log(f"[dictation] {summary}: {detail}")
 
         def show():
-            if (self._last_issue is not issue or self._shutdown_requested
-                    or generation != self._dictation_capture_generation):
+            if self._last_issue is not issue or self._shutdown_requested:
+                return
+            self._refresh_issue_menu()
+            if generation != self._dictation_capture_generation:
                 return
             if show_hud and not self._recording and not self._processing:
                 self._pending_state = "error"
                 self._issue_until = time.monotonic() + DICTATION_ERROR_HUD_SECONDS
-                self._dictation_feedback.show_error()
+                title, message = issue_hud_message(summary, detail)
+                self._dictation_feedback.show_error(title, message)
 
         on_main_thread(show)
 
@@ -656,6 +760,8 @@ class LWhisDictation(rumps.App):
             copy_text_to_clipboard("\n".join(self._last_issue), log=self._log)
 
     def _poll_feedback_state(self):
+        self._refresh_readiness_menu()
+        self._refresh_issue_menu()
         copy_enabled = bool(self._last_dictation_text)
         if copy_enabled != self._copy_last_enabled:
             self._copy_last_item.set_callback(self._on_copy_last_dictation if copy_enabled else None)
@@ -665,13 +771,6 @@ class LWhisDictation(rumps.App):
             if self._pending_state == "error" and not self._recording and not self._processing:
                 self._pending_state = "idle"
                 self._dictation_feedback.hide_processing()
-        issue = self._last_issue
-        if issue is not None and issue is not self._displayed_issue:
-            stamp, summary, detail = issue
-            self._issue_menu.title = f"Last Issue: {summary}"
-            self._issue_detail_item.title = f"{stamp}: {detail}".replace("\n", " ")[:100]
-            self._issue_copy_item.set_callback(self._on_copy_issue_details)
-            self._displayed_issue = issue
         busy = self._recording or self._processing or self._shutdown_requested
         if busy != self._model_menu_busy:
             for item in self._model_menu_items:
@@ -2000,12 +2099,13 @@ class LWhisDictation(rumps.App):
             try:
                 initial_prompt = self._current_initial_prompt(language_mode=language_mode)
 
-                def run_dictation_asr(*, profile, language_override=None):
+                def run_dictation_asr(*, profile, language_override=None, without_prompt=False):
                     if not self._dictation_session.is_current(session_token):
                         raise RuntimeError("session cancelled")
+                    request_prompt = None if without_prompt else initial_prompt
                     request_kwargs = dictation_transcribe_kwargs(
                         beam_available=beam_available,
-                        initial_prompt=initial_prompt,
+                        initial_prompt=request_prompt,
                         language_mode=language_mode,
                         language_override=language_override,
                         profile=profile,
@@ -2016,7 +2116,7 @@ class LWhisDictation(rumps.App):
                             audio,
                             model_repo=MODELS[model_key],
                             sample_rate=SAMPLE_RATE,
-                            initial_prompt=initial_prompt,
+                            initial_prompt=request_prompt,
                             language_mode=language_mode,
                             language_override=language_override,
                             profile=profile,
@@ -2093,6 +2193,10 @@ class LWhisDictation(rumps.App):
                                 f"min_duration={DICTATION_SHORT_FAST_QUALITY_FALLBACK_MIN_AUDIO_SECONDS:.2f}s"
                             )
                     if fallback_reason:
+                        # A glossary can dominate a tiny utterance. Retry the
+                        # acoustically gated clip once without that bias.
+                        retry_without_prompt = transcription_profile != DICTATION_TRANSCRIBE_PROFILE_QUALITY
+                        fallback_metadata["prompt_removed"] = retry_without_prompt and bool(initial_prompt)
                         if not complete_processing_hud:
                             complete_processing_hud = True
                             if not self._dictation_session.run_if_current(session_token, show_processing):
@@ -2125,6 +2229,7 @@ class LWhisDictation(rumps.App):
                         ) = run_dictation_asr(
                             profile=fallback_profile,
                             language_override=fallback_language,
+                            without_prompt=retry_without_prompt,
                         )
                         if not self._dictation_session.is_current(session_token):
                             error = "session cancelled"
@@ -2194,7 +2299,10 @@ class LWhisDictation(rumps.App):
                         issue = ("Paste failed", "Use Copy Last Dictation in the LWhis menu, then paste into your text field.")
                     else:
                         self._log("[dictation] transcribe dropped result")
-                        issue = ("No usable transcript", "Speech could not be recognized reliably. Try dictating again.")
+                        issue = ("No usable transcript", unrecognized_dictation_detail(
+                            result, text, audio_duration=audio_metrics["audio_duration_seconds"],
+                            fallback_ran=fallback_metadata["fallback_ran"],
+                        ))
             except Exception as e:
                 error = str(e)
                 issue = ("Transcription failed", str(e))

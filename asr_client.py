@@ -170,8 +170,15 @@ class ASRClient:
             return False
 
     def model_state(self):
+        return self._get_state("/v1/model-state")
+
+    def health(self):
+        """Inspect compatibility without starting ASR or loading a model."""
+        return self._get_state("/health")
+
+    def _get_state(self, path):
         try:
-            with request.urlopen(f"{self.endpoint}/v1/model-state", timeout=min(self.timeout, 1.0)) as response:
+            with request.urlopen(f"{self.endpoint}{path}", timeout=min(self.timeout, 1.0)) as response:
                 status = int(getattr(response, "status", 200))
                 body = response.read().decode("utf-8")
         except error.HTTPError as exc:

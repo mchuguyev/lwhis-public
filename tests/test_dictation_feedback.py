@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import Mock, patch
 
 from dictation_feedback import (
     DictationFeedback,
@@ -7,6 +8,9 @@ from dictation_feedback import (
     HUD_STATE_LOADING,
     HUD_STATE_PROCESSING,
     HUD_STATE_RESTARTING,
+    HUD_STATE_ERROR,
+    hud_error_detail_frame,
+    hud_wrapped_error_text,
     hud_background_fill_frame,
     hud_background_progress_colors_for_state,
     hud_background_progress_fraction,
@@ -30,6 +34,43 @@ from dictation_language import DICTATION_LANGUAGE_ENGLISH, DICTATION_LANGUAGE_EN
 
 
 class DictationFeedbackTests(unittest.TestCase):
+    def test_error_title_and_detail_do_not_overlap(self):
+        width, height = hud_size_for_state(HUD_STATE_ERROR)
+        title = hud_label_frame(width=width, height=height, error=True)
+        detail = hud_error_detail_frame(width, height)
+        self.assertLessEqual(detail[1] + detail[3], title[1])
+        self.assertLessEqual(title[1] + title[3], height)
+        self.assertLessEqual(title[0] + title[2], width)
+
+    def test_error_hud_clamps_to_narrow_screen(self):
+        x, y, width, height = hud_frame_near_rect((319, 190, 1, 1), (0, 0, 320, 200),
+                                                size=hud_size_for_state(HUD_STATE_ERROR))
+        self.assertGreaterEqual(x, 0)
+        self.assertGreaterEqual(y, 0)
+        self.assertLessEqual(x + width, 320)
+        self.assertLessEqual(y + height, 200)
+
+    def test_error_text_wraps_and_bounds_long_words_and_messages(self):
+        for text in ("Please repeat the phrase.", "W" * 1000, "Connection error. " * 200):
+            result = hud_wrapped_error_text(text, max_width=30, max_lines=3, measure=len)
+            self.assertLessEqual(len(result.splitlines()), 3)
+            self.assertTrue(all(len(line) <= 30 for line in result.splitlines()))
+        self.assertEqual(hud_wrapped_error_text("one two three", max_width=7, max_lines=3, measure=len),
+                         "one two\nthree")
+
+    def test_error_message_stays_with_its_generation_and_cannot_replace_new_listening(self):
+        pending = []
+        feedback = DictationFeedback()
+        feedback._show_hud = Mock()
+        with patch("dictation_feedback.on_main_thread", side_effect=pending.append):
+            feedback.show_error("Old error", "Old detail")
+            feedback.show_listening()
+        for callback in pending:
+            callback()
+        feedback._show_hud.assert_called_once()
+        self.assertEqual(feedback._show_hud.call_args.args[0], HUD_STATE_LISTENING)
+        self.assertIsNone(feedback._show_hud.call_args.kwargs["error_detail"])
+
     def test_hud_frame_prefers_above_caret(self):
         frame = hud_frame_near_rect(
             (100, 100, 2, 20),

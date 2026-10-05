@@ -39,6 +39,20 @@ class FakeBackend:
 
 
 class ASRServerTests(unittest.TestCase):
+    def test_health_reports_frozen_startup_identity_without_inference(self):
+        import asr_server
+
+        backend = FakeBackend()
+        with patch.object(asr_server, "capture_runtime_identity", return_value={"build_id": "at-startup"}) as capture:
+            server = asr_server.create_asr_http_server(backend=backend)
+            with _running_server(server) as endpoint:
+                client = ASRClient(endpoint)
+                self.addCleanup(client.close)
+                for _ in range(2):
+                    self.assertEqual(client.health()["runtime"]["build_id"], "at-startup")
+            capture.assert_called_once()
+        self.assertEqual(backend.calls, [])
+
     def _block_scheduler(self, scheduler):
         entered, release = threading.Event(), threading.Event()
 

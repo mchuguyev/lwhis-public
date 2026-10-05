@@ -60,6 +60,26 @@ You can change the focused text field while recognition is running; insertion
 uses the field active when the text is ready. Longer dictations retain the
 animated estimated progress HUD, which never delays insertion.
 
+Short utterances use the fast decode first. If its result fails the existing
+quality filters, speech-supported audio (including subsecond replies) gets one
+quality retry without the glossary prompt. Successful fast results do not wait
+for that retry. Noise and result filters remain unchanged. This recovery is
+Dictation-specific; Live retains its streaming and final decode policies.
+
+**Settings > Readiness > Check Now** checks microphone permission, the selected
+input, Accessibility permission, cached model files, ASR compatibility and the
+running Dictation build. Hover a result for details or use **Copy Check Details**.
+Checks run only on request and show their timestamp. They do not record audio,
+test-paste, download or switch models, or display dialogs. A compatible server
+can still be busy. These passive checks do not prove transcription quality or
+successful insertion into a particular application.
+
+Errors show a specific title and readable detail in the HUD for eight seconds.
+Starting another dictation does not wait for that message to disappear.
+**Last Issue** is in the main menu and retains the latest issue for the current
+app session, including after the HUD disappears. Longer details wrap across menu
+rows; **Copy Issue Details** copies the complete message without truncation.
+
 ## Local Data
 
 Normal runtime data is stored under:

@@ -35,6 +35,7 @@ DEFAULT_SHARED_FILES = [
 DEFAULT_COMMON_FILES = [
     "lwhis_common/asr_audio_filter.py",
     "lwhis_common/whisper_alignment.py",
+    "lwhis_common/runtime_identity.py",
 ]
 
 

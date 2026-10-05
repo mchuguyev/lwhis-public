@@ -11,6 +11,7 @@ import numpy as np
 
 import dictation_language
 import dictation_quality
+import dictation_issues
 from asr_audio_filter import asr_audio_trim_metadata
 from dictation_debug import dictation_audio_quality_metrics
 from dictation_session import DictationSessionController
@@ -21,12 +22,81 @@ def app_method(name, namespace=None):
     method = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == name)
     scope = dict(vars(dictation_quality))
     scope.update(vars(dictation_language))
+    scope.update(vars(dictation_issues))
     scope.update(namespace or {})
     exec(compile(ast.Module(body=[method], type_ignores=[]), "dictation_app.py", "exec"), scope)
     return scope[name]
 
 
 class DictationSessionTests(unittest.TestCase):
+    def short_app(self, decode):
+        app, namespace = self._processing_app(decode)
+        app._frames = [app._frames[0][:12000]]
+        app._current_initial_prompt = lambda **kwargs: "Example domain terms."
+        return app, namespace
+
+    def test_rejected_subsecond_fast_result_gets_one_prompt_free_retry(self):
+        for mode in (dictation_language.DICTATION_LANGUAGE_ENGLISH,
+                     dictation_language.DICTATION_LANGUAGE_ENGLISH_RUSSIAN):
+            with self.subTest(mode=mode):
+                decode = Mock(side_effect=[{"text": ".", "language": "en"},
+                                           {"text": "All right.", "language": "en"}])
+                app, namespace = self.short_app(decode)
+                token = app._dictation_session.start_capture()
+                app_method("_transcribe", namespace)(app, session_token=token, language_mode=mode)
+                self.assertEqual(decode.call_count, 2)
+                first, retry = [call.args[0] for call in decode.call_args_list]
+                self.assertEqual(first.initial_prompt, "Example domain terms.")
+                self.assertFalse(first.options["word_timestamps"])
+                self.assertIsNone(retry.initial_prompt)
+                self.assertTrue(retry.options["word_timestamps"])
+                self.assertEqual(retry.language, first.language)
+                app._insert.assert_called_once_with("All right.")
+                app._report_dictation_issue.assert_not_called()
+
+    def test_successful_subsecond_fast_result_never_waits_for_retry_or_hud(self):
+        decode = Mock(return_value={"text": "All right.", "language": "en"})
+        app, namespace = self.short_app(decode)
+        token = app._dictation_session.start_capture()
+        app_method("_transcribe", namespace)(app, session_token=token)
+        decode.assert_called_once()
+        app._insert.assert_called_once_with("All right.")
+        app._dictation_feedback.show_processing.assert_not_called()
+
+    def test_subsecond_retry_still_rejects_unreliable_text_and_keeps_audio(self):
+        decode = Mock(return_value={"text": ".", "language": "en"})
+        app, namespace = self.short_app(decode)
+        token = app._dictation_session.start_capture()
+        app_method("_transcribe", namespace)(app, session_token=token)
+        self.assertEqual(decode.call_count, 2)
+        app._insert.assert_not_called()
+        app._save_last_dictation.assert_called_once()
+        self.assertEqual(app._report_dictation_issue.call_args.args[0], "No usable transcript")
+
+    def test_cancel_during_short_retry_never_inserts_or_replaces_last_dictation(self):
+        app, namespace = self.short_app(None)
+        calls = []
+        def decode(request):
+            calls.append(request)
+            if len(calls) == 2:
+                app._dictation_session.cancel(token)
+                return {"text": "All right.", "language": "en"}
+            return {"text": ".", "language": "en"}
+        namespace["asr"].transcribe = decode
+        token = app._dictation_session.start_capture()
+        app_method("_transcribe", namespace)(app, session_token=token)
+        self.assertEqual(len(calls), 2)
+        app._insert.assert_not_called()
+        app._save_last_dictation.assert_not_called()
+
+    def test_subsecond_silence_is_not_retried(self):
+        decode = Mock()
+        app, namespace = self.short_app(decode)
+        app._frames = [np.zeros((12000, 1), dtype=np.float32)]
+        token = app._dictation_session.start_capture()
+        app_method("_transcribe", namespace)(app, session_token=token)
+        decode.assert_not_called()
+
     def test_failed_warmup_recovers_on_next_dictation_without_waiting(self):
         decode = Mock(return_value={"text": "Recovered speech.", "language": "en"})
         app, namespace = self._processing_app(decode)

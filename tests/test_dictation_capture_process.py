@@ -26,6 +26,19 @@ class _Completed:
         self.stderr = stderr
 
 
+class ReadinessDeviceQueryTests(unittest.TestCase):
+    def test_default_input_is_requested_only_for_passive_readiness(self):
+        calls = []
+        def run(command, **kwargs):
+            calls.append((command, kwargs))
+            return _Completed(stdout=json.dumps({"type": "devices", "devices": [], "default_input": -1}))
+        result = query_devices_with_worker(command=["python", "worker.py"], timeout_seconds=2,
+                                          include_default_input=True, run=run)
+        self.assertEqual(result, {"devices": [], "default_input": -1})
+        self.assertEqual(calls[0][0][-2:], ["query-devices", "--include-default-input"])
+        self.assertEqual(calls[0][1]["timeout"], 2)
+
+
 class _FakeStdin:
     def __init__(self):
         self.value = ""

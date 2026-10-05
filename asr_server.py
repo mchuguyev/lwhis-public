@@ -9,9 +9,13 @@ import select
 import socket
 import threading
 import time
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from asr_server_process import configure_asr_tracker_executable
+from common_package import load_common_module
+
+capture_runtime_identity = load_common_module("runtime_identity").capture_runtime_identity
 
 configure_asr_tracker_executable()
 
@@ -222,11 +226,13 @@ def create_asr_http_server(
 ):
     scheduler = scheduler or ASRRequestScheduler()
     registry = ASRRequestRegistry()
+    runtime = capture_runtime_identity(Path(__file__).resolve().parent, product="asr")
 
     class ASRHandler(BaseHTTPRequestHandler):
         def do_GET(self):
             if self.path == "/health":
                 self._send_json({"status": "ok", "request_deduplication": True,
+                                 "runtime": runtime,
                                  "scheduler": scheduler.snapshot()})
                 return
             if self.path == "/v1/model-state":

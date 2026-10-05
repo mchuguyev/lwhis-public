@@ -17,6 +17,7 @@ class CheckSharedDriftTests(unittest.TestCase):
             package.mkdir(parents=True)
             (package / "asr_audio_filter.py").touch()
             (package / "whisper_alignment.py").touch()
+            (package / "runtime_identity.py").touch()
             args = ["--root", str(root), "--allow-missing-sibling"]
             self.assertEqual(main(args), 0)
             self.assertEqual(main(["--root", str(root)]), 1)
