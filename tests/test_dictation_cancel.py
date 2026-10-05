@@ -98,7 +98,7 @@ class DictationCancelTests(unittest.TestCase):
         cancel.assert_called_once_with("old-id")
         self.assertEqual(app._active_dictation_asr_request[1], "new-id")
 
-    def test_short_path_inserts_without_showing_or_waiting_for_processing_hud(self):
+    def test_short_path_shows_processing_without_waiting_to_insert(self):
         states = []
 
         def decode(request):
@@ -110,7 +110,7 @@ class DictationCancelTests(unittest.TestCase):
         token = app._dictation_session.start_capture()
         app_method("_transcribe", scope)(app, session_token=token)
         self.assertEqual(states, ["processing"])
-        app._dictation_feedback.show_processing.assert_not_called()
+        app._dictation_feedback.show_processing.assert_called_once()
         app._insert.assert_called_once_with("Agreed.")
         scope["threading"].Timer.assert_not_called()
 

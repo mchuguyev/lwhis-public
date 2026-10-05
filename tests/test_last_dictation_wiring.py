@@ -139,6 +139,20 @@ class DictationMenuLayoutTests(unittest.TestCase):
         self.assertTrue(any("Model:" in item.title for item in items[index + 2].children if item))
         self.assertIs(app._copy_last_item.callback, app._on_copy_last_dictation)
 
+    def test_permission_is_in_settings_and_restart_has_its_own_group(self):
+        app = self.make_app("Restored text")
+        items = app._make_menu_items(devices=[])
+        settings = next(item for item in items if item and item.title == "⚙️ Settings")
+        permission = next(
+            item for item in settings.children
+            if item and item.title == "🔐 Accessibility Permission"
+        )
+        self.assertIsNone(settings.children[settings.children.index(permission) - 1])
+        self.assertNotIn(permission, items)
+        restart = next(item for item in items if item and item.title == "↻ Restart")
+        self.assertIsNone(items[items.index(restart) - 1])
+        self.assertEqual(items[items.index(restart) + 1].title, "⏻ Quit")
+
     def test_copy_is_disabled_when_no_text_and_enabled_after_dictation(self):
         app = self.make_app("")
         app._make_menu_items(devices=[])

@@ -60,8 +60,7 @@ class DictationSessionTests(unittest.TestCase):
                 app._report_dictation_issue.assert_not_called()
                 metrics = app._save_last_dictation.call_args.kwargs["asr_audio_metrics"]
                 self.assertEqual(metrics["speech_activity_seconds"], 1.0)
-                if not retry:
-                    app._dictation_feedback.show_processing.assert_not_called()
+                app._dictation_feedback.show_processing.assert_called_once()
 
     def test_rejected_subsecond_fast_result_gets_one_prompt_free_retry(self):
         for mode in (dictation_language.DICTATION_LANGUAGE_ENGLISH,
@@ -82,14 +81,25 @@ class DictationSessionTests(unittest.TestCase):
                 app._insert.assert_called_once_with("All right.")
                 app._report_dictation_issue.assert_not_called()
 
-    def test_successful_subsecond_fast_result_never_waits_for_retry_or_hud(self):
-        decode = Mock(return_value={"text": "All right.", "language": "en"})
+    def test_successful_subsecond_fast_result_shows_hud_without_delaying_paste(self):
+        events = []
+
+        def decode(request):
+            events.append("asr")
+            return {"text": "All right.", "language": "en"}
+
         app, namespace = self.short_app(decode)
+        app._dictation_feedback.show_processing.side_effect = lambda **kwargs: events.append("show")
+        app._insert.side_effect = lambda text: events.append("paste") or True
+        app._dictation_feedback.hide_processing.side_effect = lambda **kwargs: events.append("hide")
         token = app._dictation_session.start_capture()
         app_method("_transcribe", namespace)(app, session_token=token)
-        decode.assert_called_once()
+        self.assertEqual(events[:4], ["show", "asr", "paste", "hide"])
         app._insert.assert_called_once_with("All right.")
-        app._dictation_feedback.show_processing.assert_not_called()
+        app._dictation_feedback.show_processing.assert_called_once_with(
+            expected_seconds=1.0, animated=False, auto_hide_seconds=0.5,
+        )
+        namespace["threading"].Timer.assert_not_called()
 
     def test_subsecond_retry_still_rejects_unreliable_text_and_keeps_audio(self):
         decode = Mock(return_value={"text": ".", "language": "en"})

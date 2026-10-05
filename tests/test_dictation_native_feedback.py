@@ -72,6 +72,15 @@ class NativeDictationFeedbackTests(unittest.TestCase):
                     elif feedback._detail_label is not None:
                         self.assertTrue(feedback._detail_label.isHidden())
                         self.assertEqual(feedback._panel.frame().size.height, 30)
+                feedback._start_pulse.reset_mock()
+                with patch("dictation_feedback._screen_rect_for_point", return_value=(0, 0, 800, 600)):
+                    with patch.object(feedback, "_schedule_auto_hide") as schedule_auto_hide:
+                        feedback._show_hud(
+                            HUD_STATE_PROCESSING, animated=False, auto_hide_seconds=0.5,
+                        )
+                schedule_auto_hide.assert_called_once_with(0.5)
+                self.assertTrue(feedback._background_fill.isHidden())
+                feedback._start_pulse.assert_not_called()
             feedback._log.assert_not_called()
             self.assertTrue(all(not panel.isVisible() for panel in panels))
         finally:

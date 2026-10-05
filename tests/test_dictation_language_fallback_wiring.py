@@ -43,7 +43,7 @@ class DictationLanguageFallbackWiringTests(unittest.TestCase):
         self.assertIn("DICTATION_TRANSCRIBE_PROFILE_QUALITY", source)
         self.assertIn("short fast quality fallback starting", source)
         self.assertIn("transcription_profile=transcription_profile", source)
-        self.assertIn("processing hud skipped", source)
+        self.assertIn("animated=complete_processing_hud", source)
         self.assertIn("should_show_done = complete_processing_hud", source)
 
     def test_mixed_language_uses_terms_only_prompt(self):

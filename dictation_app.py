@@ -610,8 +610,8 @@ class LWhisDictation(rumps.App):
             self._make_dictation_menu(input_devices),
             self._make_issue_menu(),
             rumps.MenuItem("⌨️ Shortcuts", callback=self._on_shortcuts_help),
-            rumps.MenuItem("🔐 Accessibility Permission", callback=self._on_paste_permission),
-            rumps.MenuItem("🔄 Restart LWhis", callback=self._on_restart),
+            None,
+            rumps.MenuItem("↻ Restart", callback=self._on_restart),
             rumps.MenuItem("⏻ Quit", callback=self._on_quit),
         ]
         return items
@@ -672,6 +672,8 @@ class LWhisDictation(rumps.App):
             rumps.MenuItem("Reveal Last Dictation", callback=self._on_dictation_debug_reveal),
             self._retry_last_item,
             self._make_readiness_menu(),
+            None,
+            rumps.MenuItem("🔐 Accessibility Permission", callback=self._on_paste_permission),
         ])
 
     def _make_readiness_menu(self):
@@ -2138,16 +2140,16 @@ class LWhisDictation(rumps.App):
             )
             def show_processing():
                 self._pending_state = "processing"
-                self._dictation_feedback.show_processing(expected_seconds=expected_processing_seconds)
-
-            if complete_processing_hud:
-                if not self._dictation_session.run_if_current(session_token, show_processing):
-                    return
-            else:
-                self._log(
-                    "[dictation] processing hud skipped "
-                    f"profile={transcription_profile}"
+                self._dictation_feedback.show_processing(
+                    expected_seconds=expected_processing_seconds,
+                    animated=complete_processing_hud,
+                    auto_hide_seconds=(
+                        None if complete_processing_hud else 0.5
+                    ),
                 )
+
+            if not self._dictation_session.run_if_current(session_token, show_processing):
+                return
             beam_available = whisper_backend.beam_search_available()
             decode_label = dictation_decode_label(
                 beam_available=beam_available,
@@ -2309,9 +2311,6 @@ class LWhisDictation(rumps.App):
                         fallback_metadata["prompt_removed"] = retry_without_prompt and bool(initial_prompt)
                         if not complete_processing_hud:
                             complete_processing_hud = True
-                            if not self._dictation_session.run_if_current(session_token, show_processing):
-                                error = "session cancelled"
-                                return
                         fallback_metadata["fallback_ran"] = True
                         fallback_metadata["fallback_language"] = fallback_language
                         fallback_metadata["fallback_profile"] = fallback_profile

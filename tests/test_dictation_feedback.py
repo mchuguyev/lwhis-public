@@ -190,8 +190,58 @@ class DictationFeedbackTests(unittest.TestCase):
 
         self.assertEqual(
             calls,
-            [(HUD_STATE_PROCESSING, {"processing_expected_seconds": 4.2})],
+            [(HUD_STATE_PROCESSING, {
+                "processing_expected_seconds": 4.2,
+                "animated": True,
+                "auto_hide_seconds": None,
+            })],
         )
+
+    def test_show_processing_can_disable_animation_for_short_dictation(self):
+        feedback = DictationFeedback()
+        calls = []
+        feedback._request_state = lambda state, **kwargs: calls.append((state, kwargs))
+
+        feedback.show_processing(expected_seconds=1.5, animated=False)
+
+        self.assertEqual(
+            calls,
+            [(HUD_STATE_PROCESSING, {
+                "processing_expected_seconds": 1.5,
+                "animated": False,
+                "auto_hide_seconds": None,
+            })],
+        )
+
+    def test_auto_hide_uses_generation_and_does_not_hide_new_hud(self):
+        feedback = DictationFeedback()
+        feedback._hide_hud = Mock()
+        with patch("dictation_feedback.threading.Timer") as timer_factory, patch(
+            "dictation_feedback.on_main_thread", side_effect=lambda action: action()
+        ):
+            feedback._generation = 1
+            feedback._schedule_auto_hide(0.5)
+            old_timeout = timer_factory.call_args.args[1]
+            self.assertEqual(timer_factory.call_args.args[0], 0.5)
+            timer_factory.return_value.start.assert_called_once()
+
+            feedback._generation = 2
+            old_timeout()
+            feedback._hide_hud.assert_not_called()
+
+            feedback._schedule_auto_hide(0.5)
+            timer_factory.call_args.args[1]()
+            feedback._hide_hud.assert_called_once()
+
+    def test_hiding_hud_cancels_pending_auto_hide(self):
+        feedback = DictationFeedback()
+        timer = Mock()
+        feedback._auto_hide_timer = timer
+
+        feedback._hide_hud()
+
+        timer.cancel.assert_called_once()
+        self.assertIsNone(feedback._auto_hide_timer)
 
     def test_hide_processing_can_complete_before_hiding(self):
         feedback = DictationFeedback()

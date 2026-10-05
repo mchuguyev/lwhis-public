@@ -501,6 +501,7 @@ class DictationFeedback:
         self._generation = 0
         self._lock = threading.Lock()
         self._pulse_timer = None
+        self._auto_hide_timer = None
         self._pulse_step = 0
         self._background_fill = None
         self._processing_started_at = None
@@ -511,8 +512,13 @@ class DictationFeedback:
     def show_listening(self, language_mode=DICTATION_LANGUAGE_ENGLISH):
         self._request_state(HUD_STATE_LISTENING, language_mode=language_mode)
 
-    def show_processing(self, *, expected_seconds=None):
-        self._request_state(HUD_STATE_PROCESSING, processing_expected_seconds=expected_seconds)
+    def show_processing(self, *, expected_seconds=None, animated=True, auto_hide_seconds=None):
+        self._request_state(
+            HUD_STATE_PROCESSING,
+            processing_expected_seconds=expected_seconds,
+            animated=animated,
+            auto_hide_seconds=auto_hide_seconds,
+        )
 
     def show_restarting(self):
         self._request_state(HUD_STATE_RESTARTING)
@@ -532,6 +538,8 @@ class DictationFeedback:
         *,
         language_mode=DICTATION_LANGUAGE_ENGLISH,
         processing_expected_seconds=None,
+        animated=True,
+        auto_hide_seconds=None,
         error_title=None,
         error_detail=None,
         complete=False,
@@ -550,6 +558,8 @@ class DictationFeedback:
                 generation,
                 language_mode,
                 processing_expected_seconds=processing_expected_seconds,
+                animated=animated,
+                auto_hide_seconds=auto_hide_seconds,
                 error_title=error_title,
                 error_detail=error_detail,
                 complete=complete,
@@ -582,6 +592,8 @@ class DictationFeedback:
         language_mode=DICTATION_LANGUAGE_ENGLISH,
         *,
         processing_expected_seconds=None,
+        animated=True,
+        auto_hide_seconds=None,
         error_title=None,
         error_detail=None,
         complete=False,
@@ -599,6 +611,8 @@ class DictationFeedback:
             state,
             language_mode=language_mode,
             processing_expected_seconds=processing_expected_seconds,
+            animated=animated,
+            auto_hide_seconds=auto_hide_seconds,
             error_title=error_title,
             error_detail=error_detail,
             request_started_at=request_started_at,
@@ -610,6 +624,8 @@ class DictationFeedback:
         *,
         language_mode=DICTATION_LANGUAGE_ENGLISH,
         processing_expected_seconds=None,
+        animated=True,
+        auto_hide_seconds=None,
         error_title=None,
         error_detail=None,
         request_started_at=None,
@@ -739,16 +755,19 @@ class DictationFeedback:
                     layer.setMasksToBounds_(True)
                     layer.setBorderWidth_(1.4)
                     self._apply_hud_style(layer, NSColor, state)
-                self._ensure_background_fill_view(content, NSView, NSMakeRect)
-                self._apply_background_progress(
-                    NSColor,
-                    NSMakeRect,
-                    state,
-                    width=width,
-                    height=height,
-                    pulse_fraction=0.0,
-                    progress_fraction=0.0,
-                )
+                if animated:
+                    self._ensure_background_fill_view(content, NSView, NSMakeRect)
+                    self._apply_background_progress(
+                        NSColor,
+                        NSMakeRect,
+                        state,
+                        width=width,
+                        height=height,
+                        pulse_fraction=0.0,
+                        progress_fraction=0.0,
+                    )
+                elif self._background_fill is not None:
+                    self._background_fill.setHidden_(True)
                 label = NSTextField.alloc().initWithFrame_(
                     NSMakeRect(
                         *hud_label_frame(
@@ -804,16 +823,19 @@ class DictationFeedback:
                 content.setFrame_(NSMakeRect(0, 0, width, height))
                 if content.layer() is not None:
                     self._apply_hud_style(content.layer(), NSColor, state)
-                self._ensure_background_fill_view(content, NSView, NSMakeRect)
-                self._apply_background_progress(
-                    NSColor,
-                    NSMakeRect,
-                    state,
-                    width=width,
-                    height=height,
-                    pulse_fraction=0.0,
-                    progress_fraction=0.0,
-                )
+                if animated:
+                    self._ensure_background_fill_view(content, NSView, NSMakeRect)
+                    self._apply_background_progress(
+                        NSColor,
+                        NSMakeRect,
+                        state,
+                        width=width,
+                        height=height,
+                        pulse_fraction=0.0,
+                        progress_fraction=0.0,
+                    )
+                elif self._background_fill is not None:
+                    self._background_fill.setHidden_(True)
             if self._label is not None:
                 self._label.setFrame_(
                     NSMakeRect(
@@ -853,7 +875,13 @@ class DictationFeedback:
                     "[dictation] hud shown "
                     f"state={state} elapsed_ms={(time.perf_counter() - request_started_at) * 1000.0:.1f}"
                 )
-            self._start_pulse(state)
+            if animated:
+                self._start_pulse(state)
+            else:
+                self._cancel_pulse_timer()
+            self._cancel_auto_hide_timer()
+            if auto_hide_seconds is not None:
+                self._schedule_auto_hide(auto_hide_seconds)
         except Exception as exc:
             self._note(f"[dictation] hud feedback unavailable: {exc}")
 
@@ -1000,6 +1028,23 @@ class DictationFeedback:
         if self._generation_is_current(generation):
             self._hide_hud()
 
+    def _schedule_auto_hide(self, seconds):
+        with self._lock:
+            generation = self._generation
+        timer = threading.Timer(
+            max(0.0, float(seconds)),
+            lambda: on_main_thread(lambda: self._hide_hud_if_current(generation)),
+        )
+        timer.daemon = True
+        self._auto_hide_timer = timer
+        timer.start()
+
+    def _cancel_auto_hide_timer(self):
+        timer = self._auto_hide_timer
+        self._auto_hide_timer = None
+        if timer is not None:
+            timer.cancel()
+
     def _start_pulse(self, state):
         with self._lock:
             generation = self._generation
@@ -1058,6 +1103,7 @@ class DictationFeedback:
 
     def _hide_hud(self):
         self._cancel_pulse_timer()
+        self._cancel_auto_hide_timer()
         self._processing_started_at = None
         self._processing_expected_seconds = HUD_PROCESSING_DEFAULT_EXPECTED_SECONDS
         self._listening_started_at = None

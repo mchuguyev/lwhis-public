@@ -10,7 +10,7 @@ class DictationRestartWiringTests(unittest.TestCase):
     def test_menu_exposes_restart_action_before_quit(self):
         source = (ROOT / "dictation_app.py").read_text()
 
-        restart_index = source.index('rumps.MenuItem("🔄 Restart LWhis", callback=self._on_restart)')
+        restart_index = source.index('rumps.MenuItem("↻ Restart", callback=self._on_restart)')
         quit_index = source.index('rumps.MenuItem("⏻ Quit", callback=self._on_quit)')
         self.assertLess(restart_index, quit_index)
 
