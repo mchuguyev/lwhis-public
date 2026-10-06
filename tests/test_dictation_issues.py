@@ -30,7 +30,7 @@ class DictationIssueTests(unittest.TestCase):
             "rumps": SimpleNamespace(MenuItem=MenuItem, separator=None),
         }), app)
         app._report_dictation_issue = MethodType(app_method("_report_dictation_issue", {
-            "time": time, "on_main_thread": schedule, "DICTATION_ERROR_HUD_SECONDS": 4,
+            "time": time, "on_main_thread": schedule, "DICTATION_ERROR_HUD_SECONDS": 8.0 / 3.0,
         }), app)
 
     def test_failure_empty_result_and_failed_paste_never_report_done(self):
@@ -128,9 +128,9 @@ class DictationIssueTests(unittest.TestCase):
         self.assertEqual(app._last_issue[1], "Transcription failed")
         app._dictation_feedback.hide_processing.assert_called_once()
 
-    def test_error_hud_is_configured_for_four_seconds(self):
+    def test_error_hud_is_configured_for_two_thirds_of_four_seconds(self):
         source = (Path(__file__).resolve().parents[1] / "dictation_app.py").read_text()
-        self.assertIn("DICTATION_ERROR_HUD_SECONDS = 4.0", source)
+        self.assertIn("DICTATION_ERROR_HUD_SECONDS = 8.0 / 3.0", source)
 
     def test_error_hud_has_a_dedicated_nonmodal_state(self):
         feedback = DictationFeedback()
@@ -147,8 +147,14 @@ class DictationIssueTests(unittest.TestCase):
         app._report_dictation_issue("Paste failed", "Use Copy Last Dictation, then paste manually.")
         self.assertEqual(app._issue_menu.title, "Last Issue: Text could not be pasted")
         app._dictation_feedback.show_error.assert_called_once_with(*issue_hud_message("Paste failed", ""))
-        self.assertGreaterEqual(app._issue_until - before, 4)
-        self.assertLessEqual(app._issue_until - time.monotonic(), 4)
+        self.assertGreaterEqual(app._issue_until - before, 8.0 / 3.0)
+        self.assertLessEqual(app._issue_until - time.monotonic(), 8.0 / 3.0)
+
+    def test_no_speech_error_keeps_one_line_of_actionable_detail(self):
+        self.assertEqual(
+            issue_hud_message("No speech detected", "Try again closer to the microphone."),
+            ("No speech detected", "Speak closer or check Settings > Input."),
+        )
 
     def test_copy_issue_keeps_the_entire_message_even_if_menu_preview_is_bounded(self):
         detail = "Detailed failure information. " * 100

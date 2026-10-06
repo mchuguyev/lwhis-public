@@ -11,7 +11,7 @@ def issue_hud_message(summary, detail):
     if summary == "Paste failed":
         return "Text could not be pasted", "Use Copy Last Dictation in the menu, then paste into your field."
     if summary == "No speech detected":
-        return summary, "Speak closer to the microphone or check Settings > Input."
+        return summary, "Speak closer or check Settings > Input."
     if summary == "Microphone unavailable":
         return summary, "Check Settings > Input and macOS Microphone permission."
     if summary == "Paste permission missing":

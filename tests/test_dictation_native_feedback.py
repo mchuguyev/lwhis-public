@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from dictation_feedback import DictationFeedback, HUD_STATE_ERROR, HUD_STATE_LISTENING, HUD_STATE_PROCESSING
+from dictation_issues import issue_hud_message
 from tests.test_dictation_session import app_method
 
 
@@ -39,6 +40,7 @@ class NativeDictationFeedbackTests(unittest.TestCase):
 
         feedback = DictationFeedback(log=Mock())
         feedback._start_pulse = Mock()
+        no_speech_detail = issue_hud_message("No speech detected", "")[1]
         try:
             with patch.object(AppKit, "NSPanel", OffscreenPanel):
                 cases = (
@@ -48,15 +50,18 @@ class NativeDictationFeedbackTests(unittest.TestCase):
                     (HUD_STATE_ERROR, "Check the selected microphone and repeat the phrase. " * 8, 800),
                     (HUD_STATE_ERROR, "Check the selected microphone and repeat the phrase. " * 8, 320),
                     (HUD_STATE_ERROR, "Nothing was pasted. Please repeat the phrase.\n\n", 800),
+                    (HUD_STATE_ERROR, no_speech_detail, 800),
+                    (HUD_STATE_ERROR, no_speech_detail, 320),
                     (HUD_STATE_PROCESSING, "", 800),
                     (HUD_STATE_ERROR, "Nothing was pasted. Please repeat the phrase.", 800),
                 )
                 for state, message, screen_width in cases:
+                    error_title = "No speech detected" if message == no_speech_detail else "Text could not be pasted"
                     with patch("dictation_feedback._screen_rect_for_point", return_value=(0, 0, screen_width, 600)):
-                        feedback._show_hud(state, error_title="Text could not be pasted", error_detail=message)
+                        feedback._show_hud(state, error_title=error_title, error_detail=message)
                     self.assertIsNotNone(feedback._label)
                     if state == HUD_STATE_ERROR:
-                        self.assertEqual(feedback._label.stringValue(), "Text could not be pasted")
+                        self.assertEqual(feedback._label.stringValue(), error_title)
                         self.assertFalse(feedback._detail_label.isHidden())
                         self.assertTrue(feedback._timer_label.isHidden())
                         title, detail = feedback._label.frame(), feedback._detail_label.frame()
@@ -68,6 +73,9 @@ class NativeDictationFeedbackTests(unittest.TestCase):
                         self.assertEqual(feedback._panel.frame().size.height, 40 + detail.size.height)
                         self.assertFalse(feedback._detail_label.stringValue().endswith("\n"))
                         if message.startswith("Nothing was pasted"):
+                            self.assertEqual(feedback._panel.frame().size.height, 55)
+                        if error_title == "No speech detected":
+                            self.assertNotIn("\n", feedback._detail_label.stringValue())
                             self.assertEqual(feedback._panel.frame().size.height, 55)
                     elif feedback._detail_label is not None:
                         self.assertTrue(feedback._detail_label.isHidden())
