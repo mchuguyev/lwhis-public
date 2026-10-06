@@ -31,19 +31,32 @@ HUD_PROCESSING_ESTIMATE_SCALE_MIN = 0.75
 HUD_PROCESSING_ESTIMATE_SCALE_MAX = 1.35
 HUD_PROCESSING_ESTIMATE_SCALE_SMOOTHING = 0.35
 HUD_HIDE_WAIT_SECONDS = 0.25
+HUD_INFO_SECONDS = 0.7
 HUD_STATE_LISTENING = "listening"
 HUD_STATE_PROCESSING = "processing"
 HUD_STATE_RESTARTING = "restarting"
 HUD_STATE_LOADING = "loading"
 HUD_STATE_ERROR = "error"
+HUD_STATE_NO_SPEECH = "no_speech"
+HUD_STATE_UNRECOGNIZED = "unrecognized"
 HUD_LABELS = {
     HUD_STATE_LISTENING: "🎙 Listening...",
     HUD_STATE_PROCESSING: "✍️ Transcribing...",
     HUD_STATE_RESTARTING: "🎙 Restarting...",
     HUD_STATE_LOADING: "🎙 Loading...",
     HUD_STATE_ERROR: "Dictation failed",
+    HUD_STATE_NO_SPEECH: "No speech heard",
+    HUD_STATE_UNRECOGNIZED: "Speech not recognized",
+}
+HUD_INFO_STYLE = {
+    "background": (0.16, 0.28, 0.29, 0.94),
+    "background_pulse": (0.16, 0.28, 0.29, 0.94),
+    "border": (0.45, 0.65, 0.62, 0.78),
+    "border_pulse": (0.45, 0.65, 0.62, 0.78),
 }
 HUD_STYLES = {
+    HUD_STATE_NO_SPEECH: HUD_INFO_STYLE,
+    HUD_STATE_UNRECOGNIZED: HUD_INFO_STYLE,
     HUD_STATE_ERROR: {
         "background": (0.48, 0.10, 0.12, 0.96),
         "background_pulse": (0.60, 0.15, 0.17, 0.96),
@@ -528,6 +541,12 @@ class DictationFeedback:
 
     def show_error(self, title="Dictation failed", detail="Details are in Last Issue in the menu."):
         self._request_state(HUD_STATE_ERROR, error_title=title, error_detail=detail)
+
+    def show_no_speech(self):
+        self._request_state(HUD_STATE_NO_SPEECH, animated=False, auto_hide_seconds=HUD_INFO_SECONDS)
+
+    def show_unrecognized(self):
+        self._request_state(HUD_STATE_UNRECOGNIZED, animated=False, auto_hide_seconds=HUD_INFO_SECONDS)
 
     def hide_processing(self, *, complete=False, wait=False, timeout=HUD_HIDE_WAIT_SECONDS):
         return self._request_state(None, complete=complete, wait=wait, timeout=timeout)

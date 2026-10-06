@@ -78,6 +78,43 @@ class DictationCancelTests(unittest.TestCase):
         self.assertTrue(app._dictation_session.is_current(new))
         self.assertEqual(app._pending_state, "recording")
 
+    def test_repress_during_asr_discards_late_empty_result_and_hud(self):
+        entered, release = threading.Event(), threading.Event()
+
+        def decode(request):
+            entered.set()
+            release.wait(2)
+            return {"text": "", "language": "en"}
+
+        app, scope = test_dictation_session.DictationSessionTests()._processing_app(decode)
+        self.add_cancel_controls(app)
+        old = app._dictation_session.start_capture()
+        failures = []
+
+        def run():
+            try:
+                app_method("_transcribe", scope)(app, session_token=old)
+            except Exception as exc:
+                failures.append(exc)
+
+        thread = threading.Thread(target=run)
+        thread.start()
+        try:
+            self.assertTrue(entered.wait(1))
+            self.assertTrue(app._cancel_current_dictation(reason="new recording"))
+            new = app._dictation_session.start_capture()
+            app._pending_state = "recording"
+        finally:
+            release.set()
+            thread.join(2)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(failures, [])
+        self.assertTrue(app._dictation_session.is_current(new))
+        self.assertEqual(app._pending_state, "recording")
+        app._insert.assert_not_called()
+        app._dictation_feedback.show_unrecognized.assert_not_called()
+        app._report_dictation_issue.assert_not_called()
+
     def test_idle_escape_and_other_keys_do_not_cancel(self):
         app = SimpleNamespace(_dictation_session=DictationSessionController())
         self.add_cancel_controls(app)

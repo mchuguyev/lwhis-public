@@ -1013,10 +1013,12 @@ class LWhisDictation(rumps.App):
                 return
             cmd_held = bool(flags & command_mask)
             if cmd_held and self._cmd_down_time is None:
+                replacing_processing = False
                 if self._processing or self._dictation_session.state == "processing":
-                    self._log("[dictation] hotkey ignored: previous dictation is processing")
-                    return
-                if (
+                    if not self._cancel_current_dictation(reason="new recording"):
+                        return
+                    replacing_processing = True
+                if not replacing_processing and (
                     self._dictation_capture_thread_active()
                     or self._dictation_capture_worker_active()
                 ):
@@ -1092,7 +1094,7 @@ class LWhisDictation(rumps.App):
                 self._log(f"[dictation] pending ASR cancellation unavailable: {exc}")
         threading.Thread(target=cancel, name="lwhis-asr-cancel", daemon=True).start()
 
-    def _cancel_current_dictation(self):
+    def _cancel_current_dictation(self, reason="Escape"):
         with self._dictation_control_lock:
             if self._shutdown_requested:
                 return False
@@ -1118,10 +1120,10 @@ class LWhisDictation(rumps.App):
             self._pending_state = "idle"
             self._dictation_feedback.hide_processing()
             self._finish_active_dictation_capture_worker_async(
-                "escape", graceful_timeout_seconds=DICTATION_CAPTURE_WORKER_ABORT_TIMEOUT_SECONDS,
+                reason.lower(), graceful_timeout_seconds=DICTATION_CAPTURE_WORKER_ABORT_TIMEOUT_SECONDS,
             )
             self._restore_audio_duck_async()
-            self._log("[dictation] cancelled with Escape")
+            self._log(f"[dictation] cancelled with {reason}")
             return True
 
     def _schedule_relaunch(self):
@@ -1476,6 +1478,9 @@ class LWhisDictation(rumps.App):
                 "right-command re-press",
                 graceful_timeout_seconds=DICTATION_CAPTURE_WORKER_ABORT_TIMEOUT_SECONDS,
             )
+            self._hold_timer = threading.Timer(0.05, self._maybe_start)
+            self._hold_timer.daemon = True
+            self._hold_timer.start()
             return
         startup_started_at = self._dictation_hotkey_started_at or time.perf_counter()
         self._log_startup_event("hold timer fired", started_at=startup_started_at)
@@ -2078,6 +2083,7 @@ class LWhisDictation(rumps.App):
             return
         should_show_done = False
         issue = None
+        neutral_outcome = None
         complete_processing_hud = False
         processing_started_at = None
         base_processing_seconds = None
@@ -2109,7 +2115,7 @@ class LWhisDictation(rumps.App):
             if not self._dictation_session.is_current(session_token):
                 return
             if not audio_preparation.should_transcribe:
-                issue = ("No speech detected", "Try again closer to the microphone, or check the selected input.")
+                neutral_outcome = "no_speech"
                 self._log(
                     "[dictation] transcribe skipped: insufficient speech activity "
                     f"duration={audio_metrics['audio_duration_seconds']:.2f}s "
@@ -2413,11 +2419,14 @@ class LWhisDictation(rumps.App):
                     if keep_decision.keep:
                         issue = ("Paste failed", "Use Copy Last Dictation in the LWhis menu, then paste into your text field.")
                     else:
-                        self._log("[dictation] transcribe dropped result")
-                        issue = ("No usable transcript", unrecognized_dictation_detail(
-                            result, text, audio_duration=audio_metrics["audio_duration_seconds"],
-                            fallback_ran=fallback_metadata["fallback_ran"],
-                        ))
+                        neutral_outcome = "unrecognized"
+                        self._log(
+                            "[dictation] speech not recognized: "
+                            + unrecognized_dictation_detail(
+                                result, text, audio_duration=audio_metrics["audio_duration_seconds"],
+                                fallback_ran=fallback_metadata["fallback_ran"],
+                            )
+                        )
             except Exception as e:
                 error = str(e)
                 issue = ("Transcription failed", str(e))
@@ -2511,6 +2520,10 @@ class LWhisDictation(rumps.App):
                     timer.start()
                 if issue is not None:
                     self._report_dictation_issue(*issue)
+                elif neutral_outcome == "no_speech":
+                    self._dictation_feedback.show_no_speech()
+                elif neutral_outcome == "unrecognized":
+                    self._dictation_feedback.show_unrecognized()
 
             self._dictation_session.finish_processing(
                 session_token, done=should_show_done, callback=finish_current,

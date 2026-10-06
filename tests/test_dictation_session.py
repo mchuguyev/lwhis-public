@@ -109,7 +109,8 @@ class DictationSessionTests(unittest.TestCase):
         self.assertEqual(decode.call_count, 2)
         app._insert.assert_not_called()
         app._save_last_dictation.assert_called_once()
-        self.assertEqual(app._report_dictation_issue.call_args.args[0], "No usable transcript")
+        app._report_dictation_issue.assert_not_called()
+        app._dictation_feedback.show_unrecognized.assert_called_once()
 
     def test_cancel_during_short_retry_never_inserts_or_replaces_last_dictation(self):
         app, namespace = self.short_app(None)
@@ -126,6 +127,7 @@ class DictationSessionTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         app._insert.assert_not_called()
         app._save_last_dictation.assert_not_called()
+        app._dictation_feedback.show_unrecognized.assert_not_called()
 
     def test_subsecond_silence_is_not_retried(self):
         decode = Mock()
@@ -134,6 +136,8 @@ class DictationSessionTests(unittest.TestCase):
         token = app._dictation_session.start_capture()
         app_method("_transcribe", namespace)(app, session_token=token)
         decode.assert_not_called()
+        app._dictation_feedback.show_no_speech.assert_called_once()
+        app._report_dictation_issue.assert_not_called()
 
     def test_failed_warmup_recovers_on_next_dictation_without_waiting(self):
         decode = Mock(return_value={"text": "Recovered speech.", "language": "en"})
@@ -300,13 +304,18 @@ class DictationSessionTests(unittest.TestCase):
         app._insert.assert_not_called()
         self.assertFalse(app._processing)
         self.assertEqual(app._dictation_session.state, "idle")
+        app._dictation_feedback.show_no_speech.assert_called_once()
+        app._report_dictation_issue.assert_not_called()
 
     def _processing_app(self, decode):
         t = np.arange(16000 * 3, dtype=np.float32) / 16000.0
         frames = [np.sin(2.0 * np.pi * 440.0 * t).reshape(-1, 1) * 0.04]
         model_loaded = threading.Event()
         model_loaded.set()
-        feedback = SimpleNamespace(hide_processing=Mock(), show_processing=Mock())
+        feedback = SimpleNamespace(
+            hide_processing=Mock(), show_processing=Mock(),
+            show_no_speech=Mock(), show_unrecognized=Mock(),
+        )
         app = SimpleNamespace(
             _dictation_session=DictationSessionController(), _frames=frames,
             _dictation_feedback=feedback, _log=Mock(), _dictation_model_key="turbo",

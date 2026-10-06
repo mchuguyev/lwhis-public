@@ -6,7 +6,10 @@ from types import MethodType, SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from dictation_feedback import DictationFeedback, HUD_STATE_ERROR, HUD_STATE_LISTENING, HUD_STATE_PROCESSING
+from dictation_feedback import (
+    DictationFeedback, HUD_STATE_ERROR, HUD_STATE_LISTENING, HUD_STATE_NO_SPEECH,
+    HUD_STATE_PROCESSING, HUD_STATE_UNRECOGNIZED, hud_label_for_state,
+)
 from dictation_issues import issue_hud_message
 from tests.test_dictation_session import app_method
 
@@ -53,6 +56,8 @@ class NativeDictationFeedbackTests(unittest.TestCase):
                     (HUD_STATE_ERROR, no_speech_detail, 800),
                     (HUD_STATE_ERROR, no_speech_detail, 320),
                     (HUD_STATE_PROCESSING, "", 800),
+                    (HUD_STATE_NO_SPEECH, "", 800),
+                    (HUD_STATE_UNRECOGNIZED, "", 320),
                     (HUD_STATE_ERROR, "Nothing was pasted. Please repeat the phrase.", 800),
                 )
                 for state, message, screen_width in cases:
@@ -77,9 +82,21 @@ class NativeDictationFeedbackTests(unittest.TestCase):
                         if error_title == "No speech detected":
                             self.assertNotIn("\n", feedback._detail_label.stringValue())
                             self.assertEqual(feedback._panel.frame().size.height, 55)
-                    elif feedback._detail_label is not None:
-                        self.assertTrue(feedback._detail_label.isHidden())
+                    else:
                         self.assertEqual(feedback._panel.frame().size.height, 30)
+                        if feedback._detail_label is not None:
+                            self.assertTrue(feedback._detail_label.isHidden())
+                        if state in (HUD_STATE_NO_SPEECH, HUD_STATE_UNRECOGNIZED):
+                            self.assertEqual(feedback._label.stringValue(), hud_label_for_state(state))
+                            measured_width = AppKit.NSString.stringWithString_(
+                                feedback._label.stringValue(),
+                            ).sizeWithAttributes_({AppKit.NSFontAttributeName: feedback._label.font()}).width
+                            self.assertLessEqual(measured_width, feedback._label.frame().size.width)
+                            self.assertLessEqual(
+                                feedback._label.frame().origin.x + feedback._label.frame().size.width,
+                                feedback._panel.frame().size.width,
+                            )
+                            self.assertTrue(feedback._background_fill.isHidden())
                 feedback._start_pulse.reset_mock()
                 with patch("dictation_feedback._screen_rect_for_point", return_value=(0, 0, 800, 600)):
                     with patch.object(feedback, "_schedule_auto_hide") as schedule_auto_hide:

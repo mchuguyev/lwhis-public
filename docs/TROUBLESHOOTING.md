@@ -2,16 +2,19 @@
 
 ## Error Feedback
 
-A failed dictation shows its cause in the HUD for four seconds, without opening
+A technical failure shows its cause in the HUD for about three seconds, without opening
 a dialog. `Last Issue` keeps a summary and a `Copy Issue Details`
 action after the HUD disappears. Input-device fallback is recorded there without
 interrupting recording. The next dictation can start immediately.
 
-Short dictations still skip the processing HUD. Their text is pasted as soon as
-it is ready; no completion animation or HUD delay is required before insertion.
-New recording presses are ignored until that dictation finishes or Escape cancels
-it. They are not queued to start later. Settings-save failures appear in Last Issue
-without interrupting a recording; current choices remain active for this session.
+Silence detected before ASR shows a brief `No speech heard` status. If ASR runs
+but produces no reliable text, the status is `Speech not recognized`; neither
+outcome is a technical error or creates a Last Issue. Short dictations show a
+static processing HUD briefly, but text is pasted as soon as it is ready.
+Pressing Right Command while transcription is running cancels that result and
+starts a new recording when the key is held. Escape cancels without a status.
+Settings-save failures appear in Last Issue without interrupting a recording;
+current choices remain active for this session.
 
 ## Text Does Not Paste
 

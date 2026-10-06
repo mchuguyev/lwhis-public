@@ -33,10 +33,9 @@ class DictationIssueTests(unittest.TestCase):
             "time": time, "on_main_thread": schedule, "DICTATION_ERROR_HUD_SECONDS": 8.0 / 3.0,
         }), app)
 
-    def test_failure_empty_result_and_failed_paste_never_report_done(self):
+    def test_technical_failures_never_report_done(self):
         cases = [
             (Mock(side_effect=RuntimeError("ASR unavailable")), True, "Transcription failed"),
-            (Mock(return_value={"text": "", "language": "en"}), True, "No usable transcript"),
             (Mock(return_value={"text": "Saved words.", "language": "en"}), False, "Paste failed"),
         ]
         for decode, inserted, summary in cases:
@@ -52,6 +51,20 @@ class DictationIssueTests(unittest.TestCase):
                 self.assertFalse(app._dictation_feedback.hide_processing.call_args.kwargs["complete"])
                 scope["threading"].Timer.assert_not_called()
                 app._dictation_feedback.show_error.assert_called_once()
+
+    def test_empty_asr_result_is_neutral_and_preserves_retry_audio(self):
+        decode = Mock(return_value={"text": "", "language": "en"})
+        app, scope = test_dictation_session.DictationSessionTests()._processing_app(decode)
+        self.add_feedback(app)
+        token = app._dictation_session.start_capture()
+        app_method("_transcribe", scope)(app, session_token=token)
+        self.assertEqual(app._pending_state, "idle")
+        self.assertEqual(app._dictation_session.state, "idle")
+        self.assertIsNone(app._last_issue)
+        app._dictation_feedback.show_unrecognized.assert_called_once()
+        app._dictation_feedback.show_error.assert_not_called()
+        app._save_last_dictation.assert_called_once()
+        self.assertFalse(app._save_last_dictation.call_args.kwargs["kept"])
 
     def test_failed_fallback_paste_has_recovery_message(self):
         decode = Mock(side_effect=[{"text": "", "language": "en"},

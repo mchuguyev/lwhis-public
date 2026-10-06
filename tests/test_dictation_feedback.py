@@ -9,6 +9,9 @@ from dictation_feedback import (
     HUD_STATE_PROCESSING,
     HUD_STATE_RESTARTING,
     HUD_STATE_ERROR,
+    HUD_STATE_NO_SPEECH,
+    HUD_STATE_UNRECOGNIZED,
+    HUD_INFO_SECONDS,
     hud_error_detail_frame,
     hud_wrapped_error_text,
     hud_background_fill_frame,
@@ -77,6 +80,38 @@ class DictationFeedbackTests(unittest.TestCase):
         feedback._show_hud.assert_called_once()
         self.assertEqual(feedback._show_hud.call_args.args[0], HUD_STATE_LISTENING)
         self.assertIsNone(feedback._show_hud.call_args.kwargs["error_detail"])
+
+    def test_neutral_outcomes_are_compact_and_auto_hide(self):
+        feedback = DictationFeedback()
+        feedback._request_state = Mock()
+        for show, state, label in (
+            (feedback.show_no_speech, HUD_STATE_NO_SPEECH, "No speech heard"),
+            (feedback.show_unrecognized, HUD_STATE_UNRECOGNIZED, "Speech not recognized"),
+        ):
+            with self.subTest(state=state):
+                feedback._request_state.reset_mock()
+                show()
+                feedback._request_state.assert_called_once_with(
+                    state, animated=False, auto_hide_seconds=HUD_INFO_SECONDS,
+                )
+                self.assertEqual(hud_label_for_state(state), label)
+                width, height = hud_size_for_state(state)
+                self.assertEqual(height, 30.0)
+                self.assertLessEqual(width, 188.0)
+                self.assertFalse(hud_background_progress_visible_for_state(state))
+                self.assertNotEqual(hud_style_for_state(state), hud_style_for_state(HUD_STATE_ERROR))
+
+    def test_queued_neutral_outcome_cannot_replace_new_listening(self):
+        pending = []
+        feedback = DictationFeedback()
+        feedback._show_hud = Mock()
+        with patch("dictation_feedback.on_main_thread", side_effect=pending.append):
+            feedback.show_unrecognized()
+            feedback.show_listening()
+        for callback in pending:
+            callback()
+        feedback._show_hud.assert_called_once()
+        self.assertEqual(feedback._show_hud.call_args.args[0], HUD_STATE_LISTENING)
 
     def test_hud_frame_prefers_above_caret(self):
         frame = hud_frame_near_rect(
