@@ -1,5 +1,5 @@
-import time
 import unittest
+from datetime import datetime
 
 from dictation_processing_estimate import (
     DICTATION_REWARM_EXTRA_DEFAULT_SECONDS,
@@ -11,7 +11,6 @@ from dictation_processing_estimate import (
     normalize_dictation_processing_stats,
     update_dictation_model_estimate_scale,
     updated_dictation_rewarm_extra_seconds,
-    wall_times_are_different_local_days,
 )
 
 
@@ -144,22 +143,16 @@ class DictationProcessingEstimateTests(unittest.TestCase):
         self.assertEqual(estimate.reason, "warmup_pending")
         self.assertEqual(estimate.extra_seconds, 14.0)
 
-    def test_next_day_after_asr_activity_adds_full_rewarm_extra(self):
-        def localtime(value):
-            day = 27 if value < 200 else 28
-            yday = 208 if value < 200 else 209
-            return time.struct_time((2026, 7, day, 0, 0, 0, 0, yday, -1))
-
+    def test_crossing_midnight_without_long_idle_does_not_add_rewarm_time(self):
         estimate = estimated_dictation_rewarm_extra_seconds(
             model_loaded=True,
-            last_asr_completed_wall_time=100.0,
-            now_wall_time=200.0,
+            last_asr_completed_wall_time=datetime(2026, 7, 27, 23, 59).timestamp(),
+            now_wall_time=datetime(2026, 7, 28, 0, 1).timestamp(),
             rewarm_extra_seconds=18.0,
-            localtime=localtime,
         )
 
-        self.assertEqual(estimate.reason, "new_day_rewarm")
-        self.assertEqual(estimate.extra_seconds, 18.0)
+        self.assertEqual(estimate.reason, "warm")
+        self.assertEqual(estimate.extra_seconds, 0.0)
 
     def test_same_day_warm_activity_has_no_extra_time(self):
         estimate = estimated_dictation_rewarm_extra_seconds(
@@ -172,18 +165,24 @@ class DictationProcessingEstimateTests(unittest.TestCase):
         self.assertEqual(estimate.reason, "warm")
         self.assertEqual(estimate.extra_seconds, 0.0)
 
-    def test_long_idle_ramps_rewarm_extra(self):
+    def test_idle_rewarm_uses_small_fixed_extra(self):
         estimate = estimated_dictation_rewarm_extra_seconds(
             model_loaded=True,
             last_asr_completed_wall_time=0.0,
             now_wall_time=15.0,
             rewarm_extra_seconds=18.0,
             idle_threshold_seconds=10.0,
-            idle_full_seconds=20.0,
         )
 
         self.assertEqual(estimate.reason, "idle_rewarm")
-        self.assertEqual(estimate.extra_seconds, 9.0)
+        self.assertEqual(estimate.extra_seconds, 1.5)
+        long_idle = estimated_dictation_rewarm_extra_seconds(
+            model_loaded=True,
+            last_asr_completed_wall_time=0.0,
+            now_wall_time=24 * 60 * 60.0,
+            rewarm_extra_seconds=18.0,
+        )
+        self.assertEqual(long_idle.extra_seconds, 1.5)
 
     def test_unhealthy_server_adds_startup_extra(self):
         estimate = estimated_dictation_rewarm_extra_seconds(
@@ -196,16 +195,6 @@ class DictationProcessingEstimateTests(unittest.TestCase):
         self.assertEqual(
             estimate.extra_seconds,
             DICTATION_SERVER_START_EXTRA_SECONDS + 18.0,
-        )
-
-    def test_wall_time_day_comparison_uses_local_day(self):
-        def localtime(value):
-            day = 27 if value < 200 else 28
-            yday = 208 if value < 200 else 209
-            return time.struct_time((2026, 7, day, 0, 0, 0, 0, yday, -1))
-
-        self.assertTrue(
-            wall_times_are_different_local_days(100.0, 200.0, localtime=localtime)
         )
 
     def test_rewarm_estimate_learns_observed_overhead(self):

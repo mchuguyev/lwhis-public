@@ -32,8 +32,10 @@ HUD_PROCESSING_ESTIMATE_SCALE_MAX = 1.35
 HUD_PROCESSING_ESTIMATE_SCALE_SMOOTHING = 0.35
 HUD_HIDE_WAIT_SECONDS = 0.25
 HUD_INFO_SECONDS = 0.7
+HUD_SECOND_ATTEMPT_MIN_VISIBLE_SECONDS = 0.25
 HUD_STATE_LISTENING = "listening"
 HUD_STATE_PROCESSING = "processing"
+HUD_STATE_SECOND_ATTEMPT = "second_attempt"
 HUD_STATE_RESTARTING = "restarting"
 HUD_STATE_LOADING = "loading"
 HUD_STATE_ERROR = "error"
@@ -42,6 +44,7 @@ HUD_STATE_UNRECOGNIZED = "unrecognized"
 HUD_LABELS = {
     HUD_STATE_LISTENING: "🎙 Listening...",
     HUD_STATE_PROCESSING: "✍️ Transcribing...",
+    HUD_STATE_SECOND_ATTEMPT: "✍️ Second attempt...",
     HUD_STATE_RESTARTING: "🎙 Restarting...",
     HUD_STATE_LOADING: "🎙 Loading...",
     HUD_STATE_ERROR: "Dictation failed",
@@ -90,6 +93,7 @@ HUD_STYLES = {
         "border_pulse": (0.62, 0.92, 0.72, 0.95),
     },
 }
+HUD_STYLES[HUD_STATE_SECOND_ATTEMPT] = HUD_STYLES[HUD_STATE_PROCESSING]
 
 
 def hud_frame_near_rect(anchor_rect, screen_rect, *, size=(HUD_WIDTH, HUD_HEIGHT), gap=HUD_GAP):
@@ -358,11 +362,11 @@ def hud_estimated_processing_seconds(audio_duration_seconds):
     very_long_tail = max(0.0, duration - 100.0)
     estimate = (
         3.0
-        + tiny_audio * 0.15
-        + short_tail * 0.12
-        + medium_tail * 0.25
-        + longish_tail * 0.06
-        + long_window_tail * 0.92
+        + tiny_audio * 0.25
+        + short_tail * 0.18
+        + medium_tail * 0.21
+        + longish_tail * 0.16
+        + long_window_tail * 0.35
         + extra_long_tail * 0.35
         + very_long_tail * 0.20
     )
@@ -521,15 +525,20 @@ class DictationFeedback:
         self._processing_expected_seconds = HUD_PROCESSING_DEFAULT_EXPECTED_SECONDS
         self._listening_started_at = None
         self._listening_language_mode = DICTATION_LANGUAGE_ENGLISH
+        self._second_attempt_generation = None
+        self._second_attempt_shown_at = None
+        self._second_attempt_transition = None
+        self._second_attempt_timer = None
 
     def show_listening(self, language_mode=DICTATION_LANGUAGE_ENGLISH):
         self._request_state(HUD_STATE_LISTENING, language_mode=language_mode)
 
-    def show_processing(self, *, expected_seconds=None, animated=True, auto_hide_seconds=None):
+    def show_processing(self, *, expected_seconds=None, animated=True, auto_hide_seconds=None,
+                        second_attempt=False):
         self._request_state(
-            HUD_STATE_PROCESSING,
-            processing_expected_seconds=expected_seconds,
-            animated=animated,
+            HUD_STATE_SECOND_ATTEMPT if second_attempt else HUD_STATE_PROCESSING,
+            processing_expected_seconds=None if second_attempt else expected_seconds,
+            animated=animated and not second_attempt,
             auto_hide_seconds=auto_hide_seconds,
         )
 
@@ -545,11 +554,18 @@ class DictationFeedback:
     def show_no_speech(self):
         self._request_state(HUD_STATE_NO_SPEECH, animated=False, auto_hide_seconds=HUD_INFO_SECONDS)
 
-    def show_unrecognized(self):
-        self._request_state(HUD_STATE_UNRECOGNIZED, animated=False, auto_hide_seconds=HUD_INFO_SECONDS)
+    def show_unrecognized(self, *, auto_hide_seconds=HUD_INFO_SECONDS):
+        self._request_state(
+            HUD_STATE_UNRECOGNIZED, animated=False, auto_hide_seconds=auto_hide_seconds,
+            respect_second_attempt_minimum=True,
+        )
 
-    def hide_processing(self, *, complete=False, wait=False, timeout=HUD_HIDE_WAIT_SECONDS):
-        return self._request_state(None, complete=complete, wait=wait, timeout=timeout)
+    def hide_processing(self, *, complete=False, wait=False, timeout=HUD_HIDE_WAIT_SECONDS,
+                        respect_second_attempt_minimum=False):
+        return self._request_state(
+            None, complete=complete, wait=wait, timeout=timeout,
+            respect_second_attempt_minimum=respect_second_attempt_minimum,
+        )
 
     def _request_state(
         self,
@@ -564,10 +580,50 @@ class DictationFeedback:
         complete=False,
         wait=False,
         timeout=HUD_HIDE_WAIT_SECONDS,
+        respect_second_attempt_minimum=False,
+        expected_generation=None,
     ):
+        transition = (
+            state,
+            dict(
+                language_mode=language_mode,
+                processing_expected_seconds=processing_expected_seconds,
+                animated=animated,
+                auto_hide_seconds=auto_hide_seconds,
+                error_title=error_title,
+                error_detail=error_detail,
+                complete=complete,
+                wait=wait,
+                timeout=timeout,
+            ),
+        )
+        deferred_generation = None
+        old_timer = None
         with self._lock:
-            self._generation += 1
-            generation = self._generation
+            if expected_generation is not None and expected_generation != self._generation:
+                return False
+            if (
+                respect_second_attempt_minimum and not wait
+                and self._second_attempt_generation == self._generation
+            ):
+                self._second_attempt_transition = transition
+                deferred_generation = self._generation
+            else:
+                self._generation += 1
+                generation = self._generation
+                old_timer = self._second_attempt_timer
+                self._second_attempt_timer = None
+                self._second_attempt_generation = (
+                    generation if state == HUD_STATE_SECOND_ATTEMPT else None
+                )
+                self._second_attempt_shown_at = None
+                self._second_attempt_transition = None
+
+        if deferred_generation is not None:
+            self._schedule_second_attempt_transition(deferred_generation)
+            return True
+        if old_timer is not None:
+            old_timer.cancel()
 
         request_started_at = time.perf_counter()
 
@@ -600,6 +656,55 @@ class DictationFeedback:
         on_main_thread(apply_state_and_signal)
         return completed.wait(max(0.0, float(timeout)))
 
+    def _schedule_second_attempt_transition(self, generation):
+        with self._lock:
+            if (
+                generation != self._generation
+                or self._second_attempt_generation != generation
+                or self._second_attempt_shown_at is None
+                or self._second_attempt_transition is None
+                or self._second_attempt_timer is not None
+            ):
+                return
+            delay = max(
+                0.0,
+                HUD_SECOND_ATTEMPT_MIN_VISIBLE_SECONDS
+                - (time.monotonic() - self._second_attempt_shown_at),
+            )
+            timer = threading.Timer(
+                delay,
+                lambda: on_main_thread(lambda: self._apply_second_attempt_transition(generation)),
+            )
+            timer.daemon = True
+            self._second_attempt_timer = timer
+        timer.start()
+
+    def _apply_second_attempt_transition(self, generation):
+        with self._lock:
+            if generation != self._generation or self._second_attempt_generation != generation:
+                return
+            transition = self._second_attempt_transition
+        if transition is not None:
+            state, options = transition
+            self._request_state(state, expected_generation=generation, **options)
+
+    def _second_attempt_displayed(self, generation):
+        with self._lock:
+            if generation != self._generation or self._second_attempt_generation != generation:
+                return
+            self._second_attempt_shown_at = time.monotonic()
+        self._schedule_second_attempt_transition(generation)
+
+    def _second_attempt_unavailable(self, generation):
+        with self._lock:
+            if generation != self._generation or self._second_attempt_generation != generation:
+                return
+            self._second_attempt_generation = None
+            transition = self._second_attempt_transition
+        if transition is not None:
+            state, options = transition
+            self._request_state(state, expected_generation=generation, **options)
+
     def _generation_is_current(self, generation):
         with self._lock:
             return generation == self._generation
@@ -626,7 +731,7 @@ class DictationFeedback:
             else:
                 self._hide_hud()
             return
-        self._show_hud(
+        shown = self._show_hud(
             state,
             language_mode=language_mode,
             processing_expected_seconds=processing_expected_seconds,
@@ -636,6 +741,11 @@ class DictationFeedback:
             error_detail=error_detail,
             request_started_at=request_started_at,
         )
+        if state == HUD_STATE_SECOND_ATTEMPT:
+            if shown:
+                self._second_attempt_displayed(generation)
+            else:
+                self._second_attempt_unavailable(generation)
 
     def _show_hud(
         self,
@@ -901,8 +1011,10 @@ class DictationFeedback:
             self._cancel_auto_hide_timer()
             if auto_hide_seconds is not None:
                 self._schedule_auto_hide(auto_hide_seconds)
+            return True
         except Exception as exc:
             self._note(f"[dictation] hud feedback unavailable: {exc}")
+            return False
 
     def _apply_hud_style(self, layer, ns_color, state, *, pulse_fraction=0.0):
         style = hud_resolved_style_for_state(state, pulse_fraction=pulse_fraction)
@@ -970,7 +1082,7 @@ class DictationFeedback:
         fill_layer.setMasksToBounds_(True)
 
     def _prepare_processing_progress(self, state, expected_seconds):
-        if state != HUD_STATE_PROCESSING:
+        if not hud_background_progress_visible_for_state(state):
             self._processing_started_at = None
             self._processing_expected_seconds = HUD_PROCESSING_DEFAULT_EXPECTED_SECONDS
             return
@@ -1004,7 +1116,7 @@ class DictationFeedback:
         )
 
     def _current_background_progress_fraction(self, state):
-        if state != HUD_STATE_PROCESSING or self._processing_started_at is None:
+        if not hud_background_progress_visible_for_state(state) or self._processing_started_at is None:
             return 0.0
         return hud_background_progress_fraction(
             time.monotonic() - self._processing_started_at,

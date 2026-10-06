@@ -33,6 +33,9 @@ DICTATION_TRANSCRIBE_PROFILE_QUALITY = "quality"
 DICTATION_TRANSCRIBE_PROFILE_SHORT_FAST = "short_fast"
 DICTATION_SHORT_FAST_AUDIO_SECONDS = 3.0
 DICTATION_SHORT_FAST_QUALITY_FALLBACK_MIN_AUDIO_SECONDS = 0.25
+DICTATION_EMPTY_QUALITY_RECOVERY_MIN_AUDIO_SECONDS = 5.0
+DICTATION_EMPTY_QUALITY_RECOVERY_MIN_ACTIVE_SECONDS = 1.0
+DICTATION_EMPTY_QUALITY_RECOVERY_NO_SPEECH_THRESHOLD = 0.90
 
 
 @dataclass(frozen=True)
@@ -91,6 +94,35 @@ def should_run_short_fast_quality_fallback(profile, audio_duration_seconds):
     # The caller has already gated acoustic speech activity. A subsecond reply
     # needs recovery just as much as a longer phrase after a rejected fast pass.
     return math.isfinite(duration) and duration >= DICTATION_SHORT_FAST_QUALITY_FALLBACK_MIN_AUDIO_SECONDS
+
+
+def should_run_empty_quality_recovery(profile, result, *, audio_duration_seconds, active_seconds):
+    if normalize_dictation_transcribe_profile(profile) != DICTATION_TRANSCRIBE_PROFILE_QUALITY:
+        return False
+    if str((result or {}).get("text") or "").strip() or (result or {}).get("segments"):
+        return False
+    try:
+        duration = float(audio_duration_seconds)
+        activity = float(active_seconds)
+    except (TypeError, ValueError):
+        return False
+    return (
+        math.isfinite(duration)
+        and math.isfinite(activity)
+        and duration >= DICTATION_EMPTY_QUALITY_RECOVERY_MIN_AUDIO_SECONDS
+        and activity >= DICTATION_EMPTY_QUALITY_RECOVERY_MIN_ACTIVE_SECONDS
+    )
+
+
+def dictation_empty_quality_recovery_options(options):
+    recovered = dict(options)
+    recovered.update({
+        "condition_on_previous_text": False,
+        "no_speech_threshold": DICTATION_EMPTY_QUALITY_RECOVERY_NO_SPEECH_THRESHOLD,
+        "word_timestamps": False,
+    })
+    recovered.pop("hallucination_silence_threshold", None)
+    return recovered
 
 
 def dictation_result_keep_decision(

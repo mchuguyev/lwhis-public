@@ -80,7 +80,8 @@ successful insertion into a particular application.
 
 Errors show a specific title and readable detail in the HUD for four seconds.
 `Settings > Retry Last Dictation` reuses the single saved audio with the current
-model and its saved language mode. It never creates a dictation history.
+model and its saved language mode. Diagnostic audio history, when enabled, is
+separate and cannot be retried from the menu.
 Starting another dictation does not wait for that message to disappear.
 **Last Issue** is in the main menu and retains the latest issue for the current
 app session, including after the HUD disappears. Longer details wrap across menu
@@ -104,8 +105,12 @@ One Last Dictation is retained locally as an archive containing `audio.wav` and
 Each new processed dictation replaces that record; cancelled or silent captures
 leave it unchanged. Saving runs in the background after the paste attempt.
 `Settings > Reveal Last Dictation` reveals the archive in Finder.
-`Settings > Include Debug Details` adds diagnostic metadata to the same record
-and is off by default. No new audio history is created.
+`Settings > Keep 5 Diagnostic Recordings` adds diagnostic metadata to the same
+record and keeps five recent completed recordings under
+`Last Dictation/Recent Recordings/`. It is off by default. These local files
+include audio, ASR responses, and rejection reasons; the oldest is removed
+as each new recording is saved. The menu still exposes only one Last Dictation
+for retry and copying.
 
 No cloud ASR service is used by this app.
 

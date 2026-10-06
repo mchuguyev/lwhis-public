@@ -9,7 +9,15 @@ interrupting recording. The next dictation can start immediately.
 
 Silence detected before ASR shows a brief `No speech heard` status. If ASR runs
 but produces no reliable text, the status is `Speech not recognized`; neither
-outcome is a technical error or creates a Last Issue. Short dictations show a
+outcome is automatically a technical error. A long, active recording with no
+ASR words gets one alternate decode pass. If that is also empty, the neutral
+status stays visible longer and Last Issue records the reason without a red HUD.
+Any second ASR pass shows a static `Second attempt...` status without a progress
+bar while it runs, and for at least 0.25 seconds if it finishes sooner. This
+only holds the HUD; usable text is inserted immediately.
+Copy Last Dictation remains disabled because no text exists; the audio is kept
+for Retry Last Dictation, including after choosing a different model.
+Short dictations show a
 static processing HUD briefly, but text is pasted as soon as it is ready.
 Pressing Right Command while transcription is running cancels that result and
 starts a new recording when the key is held. Escape cancels without a status.
@@ -83,17 +91,21 @@ Then restart the app.
 
 ## Debug A Bad Dictation
 
-Enable `Settings > Include Debug Details`, reproduce the issue, then choose
-`Settings > Reveal Last Dictation`. The single archive is stored at:
+Enable `Settings > Keep 5 Diagnostic Recordings`, reproduce the issue, then
+choose `Settings > Reveal Last Dictation`. The retryable archive is stored at:
 
 ```text
 ~/Library/Application Support/LWhis Dictation/Last Dictation/last_dictation.zip
 ```
 
-The archive contains `audio.wav` and `metadata.json`. Debug metadata includes
-model, decode mode, ASR route, audio levels, detected language, and transcript
-text. The next processed dictation replaces it, so inspect or copy it before
-dictating again. There is no rolling audio history.
+The archive contains `audio.wav` and `metadata.json`. The next processed
+dictation replaces it. With diagnostics enabled, the five most recent completed
+recordings are also kept beside it in `Last Dictation/Recent Recordings/`.
+Each folder contains captured audio and metadata for the first ASR response,
+any retry, speech activity, and the reason a response was rejected. These
+files include spoken content and remain local. They are written in the
+background and older folders are removed automatically. Turning the setting
+off stops new diagnostic saves but does not delete existing folders.
 
 Use `Settings > Retry Last Dictation` to recognize the saved audio again, including
 after an app restart. It uses the current model and the saved language mode, then

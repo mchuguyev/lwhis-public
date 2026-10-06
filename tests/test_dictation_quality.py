@@ -8,6 +8,8 @@ from dictation_quality import (
     DICTATION_DECODE_MODE,
     DICTATION_SHORT_FAST_AUDIO_SECONDS,
     DICTATION_SHORT_FAST_QUALITY_FALLBACK_MIN_AUDIO_SECONDS,
+    DICTATION_EMPTY_QUALITY_RECOVERY_MIN_AUDIO_SECONDS,
+    DICTATION_EMPTY_QUALITY_RECOVERY_MIN_ACTIVE_SECONDS,
     DICTATION_TRANSCRIBE_PROFILE_QUALITY,
     DICTATION_TRANSCRIBE_PROFILE_SHORT_FAST,
     dictation_model_label,
@@ -17,9 +19,11 @@ from dictation_quality import (
     dictation_decode_label,
     dictation_transcribe_profile,
     dictation_transcribe_kwargs,
+    dictation_empty_quality_recovery_options,
     normalize_dictation_model_key,
     should_transcribe_dictation_audio,
     should_run_short_fast_quality_fallback,
+    should_run_empty_quality_recovery,
     prepare_dictation_audio_for_asr,
     trim_dictation_audio,
 )
@@ -153,6 +157,45 @@ class DictationQualityTests(unittest.TestCase):
                 2.0,
             )
         )
+
+    def test_empty_quality_recovery_requires_long_active_audio_and_no_segments(self):
+        self.assertEqual(DICTATION_EMPTY_QUALITY_RECOVERY_MIN_AUDIO_SECONDS, 5.0)
+        self.assertEqual(DICTATION_EMPTY_QUALITY_RECOVERY_MIN_ACTIVE_SECONDS, 1.0)
+        eligible = dict(
+            audio_duration_seconds=31.7,
+            active_seconds=15.75,
+        )
+        self.assertTrue(should_run_empty_quality_recovery(
+            DICTATION_TRANSCRIBE_PROFILE_QUALITY, {"text": "", "segments": []}, **eligible,
+        ))
+        for profile, result, duration, active in (
+            (DICTATION_TRANSCRIBE_PROFILE_SHORT_FAST, {}, 8.0, 3.0),
+            (DICTATION_TRANSCRIBE_PROFILE_QUALITY, {"text": "Words"}, 8.0, 3.0),
+            (DICTATION_TRANSCRIBE_PROFILE_QUALITY, {"segments": [{"text": "Words"}]}, 8.0, 3.0),
+            (DICTATION_TRANSCRIBE_PROFILE_QUALITY, {}, 4.99, 3.0),
+            (DICTATION_TRANSCRIBE_PROFILE_QUALITY, {}, 8.0, 0.99),
+            (DICTATION_TRANSCRIBE_PROFILE_QUALITY, {}, float("nan"), 3.0),
+        ):
+            with self.subTest(profile=profile, result=result, duration=duration, active=active):
+                self.assertFalse(should_run_empty_quality_recovery(
+                    profile, result, audio_duration_seconds=duration, active_seconds=active,
+                ))
+
+    def test_empty_quality_recovery_options_preserve_primary_options(self):
+        primary = {
+            "temperature": 0.0,
+            "condition_on_previous_text": True,
+            "no_speech_threshold": 0.65,
+            "word_timestamps": True,
+            "hallucination_silence_threshold": 1.0,
+        }
+        recovery = dictation_empty_quality_recovery_options(primary)
+        self.assertEqual(primary["no_speech_threshold"], 0.65)
+        self.assertEqual(recovery["no_speech_threshold"], 0.9)
+        self.assertEqual(recovery["temperature"], 0.0)
+        self.assertFalse(recovery["condition_on_previous_text"])
+        self.assertFalse(recovery["word_timestamps"])
+        self.assertNotIn("hallucination_silence_threshold", recovery)
 
     def test_dictation_result_keep_decision_salvages_trimmed_repeated_tail(self):
         sample_rate = 16000

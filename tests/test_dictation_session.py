@@ -16,7 +16,7 @@ import dictation_quality
 import dictation_issues
 import dictation_input
 from asr_audio_filter import asr_audio_trim_metadata
-from dictation_debug import dictation_audio_quality_metrics
+from dictation_debug import dictation_audio_quality_metrics, dictation_rejection_reason
 from dictation_session import DictationSessionController
 
 
@@ -34,9 +34,28 @@ def app_method(name, namespace=None):
 
 
 class DictationSessionTests(unittest.TestCase):
+    def test_app_imports_quality_recovery_helpers(self):
+        source = Path(__file__).resolve().parents[1] / "dictation_app.py"
+        tree = ast.parse(source.read_text())
+        imported = {
+            alias.name
+            for node in tree.body
+            if isinstance(node, ast.ImportFrom) and node.module == "dictation_quality"
+            for alias in node.names
+        }
+        self.assertIn("should_run_empty_quality_recovery", imported)
+        self.assertIn("dictation_empty_quality_recovery_options", imported)
+
     def short_app(self, decode):
         app, namespace = self._processing_app(decode)
         app._frames = [app._frames[0][:12000]]
+        app._current_initial_prompt = lambda **kwargs: "Example domain terms."
+        return app, namespace
+
+    def long_app(self, decode):
+        app, namespace = self._processing_app(decode)
+        t = np.arange(16000 * 8, dtype=np.float32) / 16000.0
+        app._frames = [(np.sin(2.0 * np.pi * 440.0 * t) * 0.04).reshape(-1, 1)]
         app._current_initial_prompt = lambda **kwargs: "Example domain terms."
         return app, namespace
 
@@ -60,7 +79,11 @@ class DictationSessionTests(unittest.TestCase):
                 app._report_dictation_issue.assert_not_called()
                 metrics = app._save_last_dictation.call_args.kwargs["asr_audio_metrics"]
                 self.assertEqual(metrics["speech_activity_seconds"], 1.0)
-                app._dictation_feedback.show_processing.assert_called_once()
+                self.assertEqual(app._dictation_feedback.show_processing.call_count, 2 if retry else 1)
+                if retry:
+                    self.assertTrue(
+                        app._dictation_feedback.show_processing.call_args.kwargs["second_attempt"]
+                    )
 
     def test_rejected_subsecond_fast_result_gets_one_prompt_free_retry(self):
         for mode in (dictation_language.DICTATION_LANGUAGE_ENGLISH,
@@ -80,6 +103,84 @@ class DictationSessionTests(unittest.TestCase):
                 self.assertEqual(retry.language, first.language)
                 app._insert.assert_called_once_with("All right.")
                 app._report_dictation_issue.assert_not_called()
+                self.assertEqual(app._dictation_feedback.show_processing.call_count, 2)
+                self.assertTrue(app._dictation_feedback.show_processing.call_args.kwargs["second_attempt"])
+                diagnostic = app._save_recent_dictation.call_args.kwargs["record"]
+                self.assertFalse(diagnostic["primary"]["accepted"])
+                self.assertTrue(diagnostic["fallback"]["accepted"])
+                self.assertFalse(diagnostic["primary"]["request_kwargs"]["word_timestamps"])
+                self.assertTrue(diagnostic["fallback"]["request_kwargs"]["word_timestamps"])
+                self.assertEqual(diagnostic["outcome"], "inserted")
+
+    def test_recent_diagnostic_records_primary_rejection_after_processing(self):
+        t = np.arange(4000, dtype=np.float32) / 16000
+        audio = np.concatenate([
+            (np.sin(2 * np.pi * 440 * t) * 0.04).astype(np.float32),
+            np.zeros(8000, dtype=np.float32),
+        ])
+        prepared = dictation_quality.prepare_dictation_audio_for_asr(audio, sample_rate=16000)
+        store = Mock()
+        app = SimpleNamespace(_dictation_debug_capture=True, _recent_dictation_store=store, _log=Mock())
+        record = {"primary": {
+            "result": {"text": "One two three.", "language": "en"},
+            "clean_text": "One two three.",
+            "transcript_cleanup": {},
+            "accepted": False,
+        }, "fallback": None}
+        save_recent = app_method("_save_recent_dictation", {
+            "dictation_rejection_reason": dictation_rejection_reason,
+            "SAMPLE_RATE": 16000,
+        })
+        save_recent(app, audio=audio, audio_preparation=prepared,
+                    language_mode=dictation_language.DICTATION_LANGUAGE_ENGLISH, record=record)
+        self.assertEqual(record["primary"]["rejection_reason"], "speech_activity_word_limit")
+        store.save_async.assert_called_once_with(audio=audio, sample_rate=16000, metadata=record)
+        self.assertIn("reason=speech_activity_word_limit", app._log.call_args.args[0])
+        app._dictation_debug_capture = False
+        store.reset_mock()
+        save_recent(app, audio=audio, audio_preparation=prepared,
+                    language_mode=dictation_language.DICTATION_LANGUAGE_ENGLISH, record=record)
+        store.save_async.assert_not_called()
+
+    def test_second_attempt_hud_request_precedes_retry_without_delaying_paste(self):
+        events = []
+        responses = iter([{"text": ".", "language": "en"},
+                          {"text": "All right.", "language": "en"}])
+
+        def decode(request):
+            events.append("asr")
+            return next(responses)
+
+        app, namespace = self.short_app(decode)
+        app._dictation_feedback.show_processing.side_effect = lambda **kwargs: events.append(
+            "second_hud" if kwargs.get("second_attempt") else "first_hud"
+        )
+        app._insert.side_effect = lambda text: events.append("paste") or True
+        app._save_recent_dictation.side_effect = lambda **kwargs: events.append("diagnostic")
+        token = app._dictation_session.start_capture()
+        app_method("_transcribe", namespace)(app, session_token=token)
+        self.assertEqual(events[:6], [
+            "first_hud", "asr", "second_hud", "asr", "paste", "diagnostic",
+        ])
+        self.assertTrue(app._dictation_feedback.hide_processing.call_args.kwargs[
+            "respect_second_attempt_minimum"
+        ])
+
+    def test_language_fallback_also_shows_second_attempt(self):
+        first = {"text": "This sentence should be recovered.", "language": "uk"}
+        second = {"text": "This sentence should be recovered.", "language": "en"}
+        decode = Mock(side_effect=[first, second])
+        app, namespace = self.long_app(decode)
+        token = app._dictation_session.start_capture()
+        app_method("_transcribe", namespace)(
+            app, session_token=token,
+            language_mode=dictation_language.DICTATION_LANGUAGE_ENGLISH_RUSSIAN,
+        )
+        self.assertEqual(decode.call_count, 2)
+        self.assertEqual(decode.call_args.args[0].language, "en")
+        self.assertEqual(app._dictation_feedback.show_processing.call_count, 2)
+        self.assertTrue(app._dictation_feedback.show_processing.call_args.kwargs["second_attempt"])
+        app._insert.assert_called_once_with(second["text"])
 
     def test_successful_subsecond_fast_result_shows_hud_without_delaying_paste(self):
         events = []
@@ -137,6 +238,84 @@ class DictationSessionTests(unittest.TestCase):
         app_method("_transcribe", namespace)(app, session_token=token)
         decode.assert_not_called()
         app._dictation_feedback.show_no_speech.assert_called_once()
+        app._report_dictation_issue.assert_not_called()
+
+    def test_long_empty_quality_result_uses_conservative_recovery_and_pastes(self):
+        recovered = {
+            "text": "Recovery worked for this longer spoken phrase.",
+            "language": "en",
+            "segments": [{
+                "text": "Recovery worked for this longer spoken phrase.",
+                "start": 0.0, "end": 8.0, "no_speech_prob": 0.2,
+            }],
+        }
+        decode = Mock(side_effect=[{"text": "", "segments": [], "language": "en"}, recovered])
+        app, namespace = self.long_app(decode)
+        token = app._dictation_session.start_capture()
+        app_method("_transcribe", namespace)(app, session_token=token)
+        self.assertEqual(decode.call_count, 2)
+        self.assertTrue(app._dictation_feedback.show_processing.call_args.kwargs["second_attempt"])
+        primary, retry = [call.args[0] for call in decode.call_args_list]
+        self.assertEqual(primary.initial_prompt, "Example domain terms.")
+        self.assertTrue(primary.options["word_timestamps"])
+        self.assertIsNone(retry.initial_prompt)
+        self.assertEqual(retry.options["no_speech_threshold"], 0.9)
+        self.assertFalse(retry.options["word_timestamps"])
+        self.assertFalse(retry.options["condition_on_previous_text"])
+        self.assertNotIn("hallucination_silence_threshold", retry.options)
+        app._insert.assert_called_once_with(recovered["text"])
+        app._report_dictation_issue.assert_not_called()
+        app._dictation_feedback.show_unrecognized.assert_not_called()
+        saved = app._save_last_dictation.call_args.kwargs
+        self.assertTrue(saved["kept"])
+        self.assertEqual(saved["fallback_metadata"]["fallback_reason"], "empty_quality")
+        self.assertEqual(saved["transcribe_kwargs"]["no_speech_threshold"], 0.9)
+
+    def test_long_empty_recovery_keeps_audio_and_reports_nonmodal_issue(self):
+        decode = Mock(return_value={"text": "", "segments": [], "language": "ru"})
+        app, namespace = self.long_app(decode)
+        token = app._dictation_session.start_capture()
+        app_method("_transcribe", namespace)(app, session_token=token)
+        self.assertEqual(decode.call_count, 2)
+        app._insert.assert_not_called()
+        saved = app._save_last_dictation.call_args.kwargs
+        self.assertFalse(saved["kept"])
+        self.assertEqual(saved["fallback_metadata"]["fallback_reason"], "empty_quality")
+        app._report_dictation_issue.assert_called_once()
+        self.assertEqual(app._report_dictation_issue.call_args.args[0], "No transcript returned")
+        self.assertFalse(app._report_dictation_issue.call_args.kwargs["show_hud"])
+        app._dictation_feedback.show_unrecognized.assert_called_once_with(auto_hide_seconds=2.0)
+
+    def test_long_empty_recovery_does_not_paste_high_no_speech_result(self):
+        rejected = {
+            "text": "Unreliable words from background noise.", "language": "en",
+            "segments": [{"text": "Unreliable words from background noise.",
+                          "start": 0.0, "end": 8.0, "no_speech_prob": 0.85}],
+        }
+        decode = Mock(side_effect=[{"text": "", "segments": [], "language": "en"}, rejected])
+        app, namespace = self.long_app(decode)
+        token = app._dictation_session.start_capture()
+        app_method("_transcribe", namespace)(app, session_token=token)
+        app._insert.assert_not_called()
+        app._dictation_feedback.show_unrecognized.assert_called_once_with()
+
+    def test_cancel_during_long_empty_recovery_prevents_late_paste(self):
+        app, namespace = self.long_app(None)
+        calls = []
+
+        def decode(request):
+            calls.append(request)
+            if len(calls) == 2:
+                app._dictation_session.cancel(token)
+                return {"text": "Recovered words.", "language": "en"}
+            return {"text": "", "segments": [], "language": "en"}
+
+        namespace["asr"].transcribe = decode
+        token = app._dictation_session.start_capture()
+        app_method("_transcribe", namespace)(app, session_token=token)
+        self.assertEqual(len(calls), 2)
+        app._insert.assert_not_called()
+        app._save_last_dictation.assert_not_called()
         app._report_dictation_issue.assert_not_called()
 
     def test_failed_warmup_recovers_on_next_dictation_without_waiting(self):
@@ -293,6 +472,49 @@ class DictationSessionTests(unittest.TestCase):
         self.assertFalse(app._processing)
         self.assertEqual(app._pending_state, "done")
         self.assertEqual(app._dictation_session.state, "done")
+        self.assertEqual(
+            app._update_processing_estimate_scale.call_args.kwargs["rewarm_reason"],
+            "warm",
+        )
+
+    def test_cold_runs_do_not_train_warm_processing_scale(self):
+        update_stats = Mock(return_value={"turbo": {"estimate_scale": 1.2, "sample_count": 1}})
+        app = SimpleNamespace(
+            _dictation_processing_stats={}, _hud_processing_estimate_scale=1.0,
+            _current_processing_estimate_scale=Mock(return_value=1.2),
+            _save_settings=Mock(), _log=Mock(),
+        )
+        update = app_method("_update_processing_estimate_scale", {
+            "update_dictation_model_estimate_scale": update_stats,
+        })
+        options = dict(
+            model_key="turbo", transcription_profile=dictation_quality.DICTATION_TRANSCRIBE_PROFILE_QUALITY,
+            audio_duration_seconds=10.0, base_processing_seconds=2.0,
+            actual_processing_seconds=6.0, fallback_ran=False, error=None,
+        )
+        update(app, rewarm_reason="idle_rewarm", **options)
+        update(app, rewarm_reason="warmup_pending", **options)
+        update_stats.assert_not_called()
+        update(app, rewarm_reason="warm", **options)
+        update_stats.assert_called_once()
+        self.assertEqual(update_stats.call_args.kwargs["elapsed_seconds"], 6.0)
+
+    def test_idle_heuristic_does_not_train_cold_start_extra(self):
+        update_extra = Mock(return_value=9.0)
+        app = SimpleNamespace(_hud_rewarm_extra_seconds=18.0, _log=Mock())
+        update = app_method("_update_rewarm_extra_estimate", {
+            "updated_dictation_rewarm_extra_seconds": update_extra,
+        })
+        options = dict(
+            expected_without_rewarm_seconds=2.0,
+            actual_processing_seconds=4.0,
+            fallback_ran=False,
+        )
+        update(app, rewarm_reason="idle_rewarm", **options)
+        update_extra.assert_not_called()
+        update(app, rewarm_reason="warmup_pending", **options)
+        update_extra.assert_called_once()
+        self.assertEqual(app._hud_rewarm_extra_seconds, 9.0)
 
     def test_actual_transcribe_skips_silence_and_releases_session(self):
         decode = Mock()
@@ -323,7 +545,8 @@ class DictationSessionTests(unittest.TestCase):
             _current_rewarm_estimate=lambda: SimpleNamespace(extra_seconds=0.0, reason="warm"),
             _current_initial_prompt=lambda **kwargs: None, _mark_asr_activity_completed=Mock(),
             _clean_transcribed_text=lambda text, **kwargs: (text, (), {}), _insert=Mock(),
-            _save_last_dictation=Mock(), _update_processing_estimate_scale=Mock(),
+            _save_last_dictation=Mock(), _save_recent_dictation=Mock(),
+            _update_processing_estimate_scale=Mock(),
             _update_rewarm_extra_estimate=Mock(),
             _report_dictation_issue=Mock(),
         )

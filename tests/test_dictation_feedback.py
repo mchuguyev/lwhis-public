@@ -7,11 +7,13 @@ from dictation_feedback import (
     HUD_STATE_LISTENING,
     HUD_STATE_LOADING,
     HUD_STATE_PROCESSING,
+    HUD_STATE_SECOND_ATTEMPT,
     HUD_STATE_RESTARTING,
     HUD_STATE_ERROR,
     HUD_STATE_NO_SPEECH,
     HUD_STATE_UNRECOGNIZED,
     HUD_INFO_SECONDS,
+    HUD_SECOND_ATTEMPT_MIN_VISIBLE_SECONDS,
     hud_error_detail_frame,
     hud_wrapped_error_text,
     hud_background_fill_frame,
@@ -91,15 +93,23 @@ class DictationFeedbackTests(unittest.TestCase):
             with self.subTest(state=state):
                 feedback._request_state.reset_mock()
                 show()
-                feedback._request_state.assert_called_once_with(
-                    state, animated=False, auto_hide_seconds=HUD_INFO_SECONDS,
-                )
+                options = {"animated": False, "auto_hide_seconds": HUD_INFO_SECONDS}
+                if state == HUD_STATE_UNRECOGNIZED:
+                    options["respect_second_attempt_minimum"] = True
+                feedback._request_state.assert_called_once_with(state, **options)
                 self.assertEqual(hud_label_for_state(state), label)
                 width, height = hud_size_for_state(state)
                 self.assertEqual(height, 30.0)
                 self.assertLessEqual(width, 188.0)
                 self.assertFalse(hud_background_progress_visible_for_state(state))
                 self.assertNotEqual(hud_style_for_state(state), hud_style_for_state(HUD_STATE_ERROR))
+
+        feedback._request_state.reset_mock()
+        feedback.show_unrecognized(auto_hide_seconds=2.0)
+        feedback._request_state.assert_called_once_with(
+            HUD_STATE_UNRECOGNIZED, animated=False, auto_hide_seconds=2.0,
+            respect_second_attempt_minimum=True,
+        )
 
     def test_queued_neutral_outcome_cannot_replace_new_listening(self):
         pending = []
@@ -248,6 +258,145 @@ class DictationFeedbackTests(unittest.TestCase):
             })],
         )
 
+    def test_second_attempt_uses_compact_static_hud_without_progress(self):
+        feedback = DictationFeedback()
+        feedback._request_state = Mock()
+        feedback.show_processing(expected_seconds=4.2, second_attempt=True)
+        feedback._request_state.assert_called_once_with(
+            HUD_STATE_SECOND_ATTEMPT,
+            processing_expected_seconds=None,
+            animated=False,
+            auto_hide_seconds=None,
+        )
+        self.assertEqual(hud_label_for_state(HUD_STATE_SECOND_ATTEMPT), "✍️ Second attempt...")
+        self.assertEqual(hud_style_for_state(HUD_STATE_SECOND_ATTEMPT),
+                         hud_style_for_state(HUD_STATE_PROCESSING))
+        self.assertFalse(hud_background_progress_visible_for_state(HUD_STATE_SECOND_ATTEMPT))
+        width, height = hud_size_for_state(HUD_STATE_SECOND_ATTEMPT)
+        self.assertLessEqual(width, 188.0)
+        self.assertEqual(height, 30.0)
+        feedback._prepare_processing_progress(HUD_STATE_SECOND_ATTEMPT, 4.2)
+        self.assertIsNone(feedback._processing_started_at)
+
+    def test_second_attempt_request_does_not_wait_for_main_thread(self):
+        pending = []
+        feedback = DictationFeedback()
+        feedback._show_hud = Mock()
+        with patch("dictation_feedback.on_main_thread", side_effect=pending.append):
+            feedback.show_processing(second_attempt=True)
+        self.assertEqual(len(pending), 1)
+        feedback._show_hud.assert_not_called()
+
+    def test_fast_second_attempt_stays_visible_without_delaying_hide_request(self):
+        pending = []
+        feedback = DictationFeedback()
+        feedback._show_hud = Mock(return_value=True)
+        feedback._hide_hud = Mock()
+        with patch("dictation_feedback.on_main_thread", side_effect=pending.append), patch(
+            "dictation_feedback.threading.Timer"
+        ) as timer_factory:
+            feedback.show_processing(second_attempt=True)
+            self.assertTrue(feedback.hide_processing(respect_second_attempt_minimum=True))
+            self.assertEqual(len(pending), 1)
+            pending.pop(0)()
+            feedback._show_hud.assert_called_once()
+            self.assertEqual(feedback._show_hud.call_args.args[0], HUD_STATE_SECOND_ATTEMPT)
+            self.assertEqual(len(pending), 0)
+            feedback._hide_hud.assert_not_called()
+            delay, timeout = timer_factory.call_args.args
+            self.assertGreater(delay, 0.0)
+            self.assertLessEqual(delay, HUD_SECOND_ATTEMPT_MIN_VISIBLE_SECONDS)
+            timer_factory.return_value.start.assert_called_once()
+            timeout()
+            pending.pop(0)()
+            pending.pop(0)()
+            feedback._hide_hud.assert_called_once()
+
+    def test_second_attempt_neutral_outcome_waits_for_blink(self):
+        pending = []
+        feedback = DictationFeedback()
+        feedback._show_hud = Mock(return_value=True)
+        with patch("dictation_feedback.on_main_thread", side_effect=pending.append), patch(
+            "dictation_feedback.threading.Timer"
+        ) as timer_factory:
+            feedback.show_processing(second_attempt=True)
+            feedback.show_unrecognized()
+            pending.pop(0)()
+            self.assertEqual(feedback._show_hud.call_count, 1)
+            timer_factory.call_args.args[1]()
+            pending.pop(0)()
+            pending.pop(0)()
+            self.assertEqual(feedback._show_hud.call_count, 2)
+            self.assertEqual(feedback._show_hud.call_args.args[0], HUD_STATE_UNRECOGNIZED)
+
+    def test_slow_second_attempt_has_no_additional_visual_hold(self):
+        pending = []
+        feedback = DictationFeedback()
+        feedback._show_hud = Mock(return_value=True)
+        feedback._hide_hud = Mock()
+        with patch("dictation_feedback.on_main_thread", side_effect=pending.append), patch(
+            "dictation_feedback.threading.Timer"
+        ) as timer_factory:
+            feedback.show_processing(second_attempt=True)
+            pending.pop(0)()
+            feedback._second_attempt_shown_at -= 1.0
+            feedback.hide_processing(respect_second_attempt_minimum=True)
+            self.assertEqual(timer_factory.call_args.args[0], 0.0)
+            timer_factory.call_args.args[1]()
+            pending.pop(0)()
+            pending.pop(0)()
+            feedback._hide_hud.assert_called_once()
+
+    def test_second_attempt_cancellation_preempts_pending_blink(self):
+        pending = []
+        feedback = DictationFeedback()
+        feedback._show_hud = Mock(return_value=True)
+        feedback._hide_hud = Mock()
+        with patch("dictation_feedback.on_main_thread", side_effect=pending.append):
+            feedback.show_processing(second_attempt=True)
+            feedback.hide_processing(respect_second_attempt_minimum=True)
+            feedback.hide_processing()
+            while pending:
+                pending.pop(0)()
+        feedback._show_hud.assert_not_called()
+        feedback._hide_hud.assert_called_once()
+
+    def test_new_recording_preempts_visible_second_attempt_and_its_timer(self):
+        pending = []
+        feedback = DictationFeedback()
+        feedback._show_hud = Mock(return_value=True)
+        with patch("dictation_feedback.on_main_thread", side_effect=pending.append), patch(
+            "dictation_feedback.threading.Timer"
+        ) as timer_factory:
+            feedback.show_processing(second_attempt=True)
+            feedback.hide_processing(respect_second_attempt_minimum=True)
+            pending.pop(0)()
+            timeout = timer_factory.call_args.args[1]
+            feedback.show_listening()
+            timer_factory.return_value.cancel.assert_called_once()
+            timeout()
+            while pending:
+                pending.pop(0)()
+        self.assertEqual(
+            [call.args[0] for call in feedback._show_hud.call_args_list],
+            [HUD_STATE_SECOND_ATTEMPT, HUD_STATE_LISTENING],
+        )
+
+    def test_second_attempt_render_failure_does_not_hold_terminal_state(self):
+        pending = []
+        feedback = DictationFeedback()
+        feedback._show_hud = Mock(return_value=False)
+        feedback._hide_hud = Mock()
+        with patch("dictation_feedback.on_main_thread", side_effect=pending.append), patch(
+            "dictation_feedback.threading.Timer"
+        ) as timer_factory:
+            feedback.show_processing(second_attempt=True)
+            feedback.hide_processing(respect_second_attempt_minimum=True)
+            while pending:
+                pending.pop(0)()
+        timer_factory.assert_not_called()
+        feedback._hide_hud.assert_called_once()
+
     def test_auto_hide_uses_generation_and_does_not_hide_new_hud(self):
         feedback = DictationFeedback()
         feedback._hide_hud = Mock()
@@ -285,7 +434,10 @@ class DictationFeedbackTests(unittest.TestCase):
 
         feedback.hide_processing(complete=True)
 
-        self.assertEqual(calls, [(None, {"complete": True, "wait": False, "timeout": 0.25})])
+        self.assertEqual(calls, [(None, {
+            "complete": True, "wait": False, "timeout": 0.25,
+            "respect_second_attempt_minimum": False,
+        })])
 
     def test_hide_processing_can_wait_until_main_thread_hide_applies(self):
         feedback = DictationFeedback()
@@ -404,14 +556,14 @@ class DictationFeedbackTests(unittest.TestCase):
         half_minute = hud_estimated_processing_seconds(30.0)
         long = hud_estimated_processing_seconds(60.0)
 
-        self.assertAlmostEqual(short, 3.57)
-        self.assertAlmostEqual(medium, 6.79)
-        self.assertAlmostEqual(half_minute, 7.39)
-        self.assertAlmostEqual(long, 26.39)
+        self.assertAlmostEqual(short, 3.93)
+        self.assertAlmostEqual(medium, 7.11)
+        self.assertAlmostEqual(half_minute, 8.71)
+        self.assertAlmostEqual(long, 17.31)
         self.assertGreater(medium, short)
-        self.assertLess(half_minute, 8.0)
+        self.assertLess(half_minute, 9.0)
         self.assertGreater(long, medium)
-        self.assertGreater(long, 20.0)
+        self.assertLess(long, 20.0)
         self.assertLessEqual(long, 90.0)
 
     def test_updated_processing_estimate_scale_tracks_recent_elapsed_time(self):

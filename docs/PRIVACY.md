@@ -36,9 +36,19 @@ without a usable transcript). Cancelled and silent captures do not replace it.
 The archive is readable and writable only by the current user; it is not
 encrypted. Quit the app and delete the archive to remove the saved dictation.
 
-`Settings > Include Debug Details` is off by default and adds ASR results, audio
-metrics, decode options, and glossary terms to this same archive. It does not
-create additional recordings. Debug archives from older versions under
+`Settings > Keep 5 Diagnostic Recordings` is off by default. When enabled, it
+adds ASR results, audio metrics, decode options, and glossary terms to the
+latest archive. It also keeps five recent completed recordings, each with
+captured audio and ASR diagnostics, under:
+
+```text
+~/Library/Application Support/LWhis Dictation/Last Dictation/Recent Recordings/
+```
+
+These files are local, unencrypted, and restricted to the current user. Older
+recordings are removed as new ones arrive. Turning the setting off stops new
+captures but leaves existing files for manual deletion. Debug archives from
+older versions under
 `~/Library/Caches/LWhis Dictation/Debug Dictations/` are not imported or deleted
 automatically. They can be removed manually if no longer needed.
 

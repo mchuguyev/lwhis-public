@@ -16,8 +16,8 @@ DICTATION_REWARM_EXTRA_DEFAULT_SECONDS = 18.0
 DICTATION_REWARM_EXTRA_MIN_SECONDS = 4.0
 DICTATION_REWARM_EXTRA_MAX_SECONDS = 30.0
 DICTATION_SERVER_START_EXTRA_SECONDS = 5.0
-DICTATION_IDLE_REWARM_THRESHOLD_SECONDS = 60.0 * 60.0
-DICTATION_IDLE_REWARM_FULL_SECONDS = 8.0 * 60.0 * 60.0
+DICTATION_IDLE_REWARM_THRESHOLD_SECONDS = 10.0 * 60.0
+DICTATION_IDLE_REWARM_EXTRA_SECONDS = 1.5
 DICTATION_REWARM_EXTRA_SMOOTHING = 0.35
 DICTATION_TURBO_PROCESSING_ESTIMATE_SCALE = 0.42
 DICTATION_TURBO_PROCESSING_ESTIMATE_MIN_SECONDS = 1.0
@@ -206,20 +206,6 @@ def estimated_dictation_processing_seconds(*, model_key, base_seconds):
     return estimate
 
 
-def wall_times_are_different_local_days(
-    previous_wall_time,
-    current_wall_time,
-    *,
-    localtime=time.localtime,
-):
-    try:
-        previous = localtime(float(previous_wall_time))
-        current = localtime(float(current_wall_time))
-    except (TypeError, ValueError, OSError, OverflowError):
-        return False
-    return (previous.tm_year, previous.tm_yday) != (current.tm_year, current.tm_yday)
-
-
 def estimated_dictation_rewarm_extra_seconds(
     *,
     model_loaded,
@@ -230,8 +216,7 @@ def estimated_dictation_rewarm_extra_seconds(
     now_wall_time=None,
     rewarm_extra_seconds=DICTATION_REWARM_EXTRA_DEFAULT_SECONDS,
     idle_threshold_seconds=DICTATION_IDLE_REWARM_THRESHOLD_SECONDS,
-    idle_full_seconds=DICTATION_IDLE_REWARM_FULL_SECONDS,
-    localtime=time.localtime,
+    idle_extra_seconds=DICTATION_IDLE_REWARM_EXTRA_SECONDS,
 ):
     rewarm_extra = clamp_dictation_rewarm_extra_seconds(rewarm_extra_seconds)
     reasons = []
@@ -266,20 +251,8 @@ def estimated_dictation_rewarm_extra_seconds(
             )
         except (TypeError, ValueError):
             idle_seconds = None
-        if wall_times_are_different_local_days(
-            last_asr_completed_wall_time,
-            now_wall_time,
-            localtime=localtime,
-        ):
-            extra_seconds += rewarm_extra
-            reasons.append("new_day_rewarm")
-        elif idle_seconds is not None and idle_seconds >= idle_threshold_seconds:
-            ramp_span = max(1.0, float(idle_full_seconds) - float(idle_threshold_seconds))
-            idle_fraction = min(1.0, (idle_seconds - float(idle_threshold_seconds)) / ramp_span)
-            extra_seconds += max(
-                DICTATION_REWARM_EXTRA_MIN_SECONDS,
-                rewarm_extra * idle_fraction,
-            )
+        if idle_seconds is not None and idle_seconds >= idle_threshold_seconds:
+            extra_seconds += max(0.0, float(idle_extra_seconds))
             reasons.append("idle_rewarm")
 
     return DictationProcessingWarmupEstimate(

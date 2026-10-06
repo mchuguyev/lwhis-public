@@ -182,7 +182,7 @@ class DictationMenuLayoutTests(unittest.TestCase):
         titles = [item.title if item else None for item in settings.children]
         self.assertEqual(titles, [
             "Input: Default", "🧠 Model: Turbo", "Audio During Dictation",
-            "  Include Debug Details", None,
+            "  Keep 5 Diagnostic Recordings", None,
             "Reveal Last Dictation", "Retry Last Dictation", None,
             "Readiness", "Last Issue", "🔐 Accessibility Permission",
         ])

@@ -66,6 +66,19 @@ class DictationIssueTests(unittest.TestCase):
         app._save_last_dictation.assert_called_once()
         self.assertFalse(app._save_last_dictation.call_args.kwargs["kept"])
 
+    def test_long_empty_asr_result_adds_last_issue_without_red_hud(self):
+        decode = Mock(return_value={"text": "", "segments": [], "language": "ru"})
+        app, scope = test_dictation_session.DictationSessionTests().long_app(decode)
+        self.add_feedback(app)
+        token = app._dictation_session.start_capture()
+        app_method("_transcribe", scope)(app, session_token=token)
+        self.assertEqual(decode.call_count, 2)
+        self.assertEqual(app._last_issue[1], "No transcript returned")
+        self.assertEqual(app._issue_menu.title, "Last Issue: No transcript returned")
+        self.assertEqual(app._pending_state, "idle")
+        app._dictation_feedback.show_error.assert_not_called()
+        app._dictation_feedback.show_unrecognized.assert_called_once_with(auto_hide_seconds=2.0)
+
     def test_failed_fallback_paste_has_recovery_message(self):
         decode = Mock(side_effect=[{"text": "", "language": "en"},
                                    {"text": "Recovered words.", "language": "en"}])
