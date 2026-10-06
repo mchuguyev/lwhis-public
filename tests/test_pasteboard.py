@@ -233,11 +233,10 @@ class PasteboardTests(unittest.TestCase):
         self.assertIn(("restore", snapshot), events)
         self.assertIn("[insert] paste shortcut posted; clipboard restored", events)
 
-    def test_completion_wait_scales_for_long_text(self):
-        self.assertEqual(
-            paste_completion_wait_seconds("x" * 1200),
-            2.4,
-        )
+    def test_completion_wait_scales_for_text_length(self):
+        self.assertAlmostEqual(paste_completion_wait_seconds("x" * 10), 0.36)
+        self.assertAlmostEqual(paste_completion_wait_seconds("x" * 1200), 1.55)
+        self.assertEqual(paste_completion_wait_seconds("x" * 5000), 4.0)
 
     def test_failed_paste_shortcut_restores_original_clipboard_snapshot(self):
         events = []
