@@ -76,6 +76,8 @@ If the shared ASR server reports a request queued, Dictation shows a static
 run in the background and never delay the paste.
 After a queued short request starts recognition, its static `Transcribing...`
 HUD remains visible until the result is ready.
+Other short requests also keep the static HUD until the paste is posted; the HUD
+does not delay insertion.
 On a second decode pass, Dictation leaves the HUD hidden until the request is
 queued or running. Its status check starts after 250 ms in the background; a
 faster result pastes immediately without waiting for that check or a HUD blink.

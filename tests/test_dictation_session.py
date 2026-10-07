@@ -32,6 +32,11 @@ def app_method(name, namespace=None):
     scope.update(vars(dictation_queue_status))
     scope.update(vars(dictation_issues))
     scope.update(vars(dictation_input))
+    for statement in tree.body:
+        if isinstance(statement, ast.Assign):
+            for target in statement.targets:
+                if isinstance(target, ast.Name) and target.id.startswith("DICTATION_SHORT_TRANSCRIBING_"):
+                    scope[target.id] = ast.literal_eval(statement.value)
     scope.update(namespace or {})
     exec(compile(ast.Module(body=[method], type_ignores=[]), "dictation_app.py", "exec"), scope)
     return scope[name]
@@ -220,10 +225,21 @@ class DictationSessionTests(unittest.TestCase):
         self.assertEqual(events[:5], ["hide", "show", "asr", "paste", "hide"])
         app._insert.assert_called_once_with("All right.")
         app._dictation_feedback.show_processing.assert_called_once_with(
-            expected_seconds=1.0, animated=False, auto_hide_seconds=0.5,
+            expected_seconds=1.0, animated=False, auto_hide_seconds=None,
             second_attempt=False,
         )
         namespace["threading"].Timer.assert_not_called()
+
+    def test_short_transcribing_can_return_to_half_second_auto_hide(self):
+        app, namespace = self.short_app(lambda request: {"text": "All right.", "language": "en"})
+        namespace["DICTATION_SHORT_TRANSCRIBING_UNTIL_PASTE"] = False
+        token = app._dictation_session.start_capture()
+        app_method("_transcribe", namespace)(app, session_token=token)
+        self.assertEqual(
+            app._dictation_feedback.show_processing.call_args.kwargs["auto_hide_seconds"],
+            0.5,
+        )
+        app._insert.assert_called_once_with("All right.")
 
     def test_fast_response_before_status_check_pastes_without_transcribing_hud(self):
         events = []

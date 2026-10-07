@@ -185,6 +185,8 @@ DICTATION_CAPTURE_WORKER_TERMINATE_TIMEOUT_SECONDS = 0.5
 RESTART_QUIT_DELAY_SECONDS = 1.0
 AUDIO_DEVICE_QUERY_TIMEOUT_SECONDS = 2.0
 DICTATION_ERROR_HUD_SECONDS = 8.0 / 3.0
+DICTATION_SHORT_TRANSCRIBING_UNTIL_PASTE = True
+DICTATION_SHORT_TRANSCRIBING_AUTO_HIDE_SECONDS = 0.5
 
 
 class LWhisDictation(rumps.App):
@@ -2306,8 +2308,12 @@ class LWhisDictation(rumps.App):
                                     expected_seconds=expected_processing_seconds,
                                     animated=complete_processing_hud and not second_attempt,
                                     auto_hide_seconds=(
-                                        None if complete_processing_hud or second_attempt or queue_was_shown
-                                        else 0.5
+                                        None if (
+                                            DICTATION_SHORT_TRANSCRIBING_UNTIL_PASTE
+                                            or complete_processing_hud
+                                            or second_attempt
+                                            or queue_was_shown
+                                        ) else DICTATION_SHORT_TRANSCRIBING_AUTO_HIDE_SECONDS
                                     ),
                                     second_attempt=second_attempt,
                                 )

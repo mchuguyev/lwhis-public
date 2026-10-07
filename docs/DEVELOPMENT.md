@@ -6,6 +6,8 @@ Optimize for the earliest possible paste. Keep HUD updates, diagnostics, and
 settings writes off the capture, recognition, and paste critical path. If a
 change might increase latency, quantify or estimate the cost and raise the
 trade-off explicitly before accepting it. The HUD must never hold the paste.
+Set `DICTATION_SHORT_TRANSCRIBING_UNTIL_PASTE` in `dictation_app.py` to `False`
+to restore the former 0.5-second short `Transcribing` auto-hide behavior.
 
 ## Repository Boundary
 
