@@ -10,6 +10,7 @@ class _Record:
     def __init__(self, fingerprint):
         self.fingerprint = fingerprint
         self.done = threading.Event()
+        self.started_at = None
         self.result = None
         self.error = None
         self.completed_at = None
@@ -56,6 +57,25 @@ class ASRRequestRegistry:
     def cancellation_requested(self, request_id):
         with self._lock:
             return bool(request_id) and request_id in self._cancelled
+
+    def mark_running(self, request_id):
+        if not request_id:
+            return
+        with self._lock:
+            record = self._records.get(request_id)
+            if record is not None and not record.done.is_set():
+                record.started_at = self._clock()
+
+    def status(self, request_id):
+        if not isinstance(request_id, str) or not 0 < len(request_id) <= 128:
+            raise ValueError("A valid ASR request ID is required")
+        with self._lock:
+            record = self._records.get(request_id)
+            if record is None:
+                return "unknown"
+            if record.done.is_set():
+                return "completed"
+            return "running" if record.started_at is not None else "queued"
 
     def execute(self, request_id, fingerprint, func):
         if not request_id:

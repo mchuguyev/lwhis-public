@@ -11,6 +11,7 @@ import threading
 import time
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
 
 from asr_server_process import configure_asr_tracker_executable
 from common_package import load_common_module
@@ -238,6 +239,15 @@ def create_asr_http_server(
             if self.path == "/v1/model-state":
                 self._send_json(_backend_model_state(backend=backend))
                 return
+            if urlsplit(self.path).path == "/v1/request-status":
+                try:
+                    values = parse_qs(urlsplit(self.path).query).get("request_id", [])
+                    if len(values) != 1:
+                        raise ValueError("A valid ASR request ID is required")
+                    self._send_json({"status": registry.status(values[0])})
+                except ValueError as exc:
+                    self._send_json({"error": str(exc)}, status=400)
+                return
             else:
                 self._send_json({"error": "not found"}, status=404)
                 return
@@ -287,12 +297,16 @@ def create_asr_http_server(
                     request = request_from_payload(payload)
                     transport_mode = "json_base64"
                 parse_seconds = time.perf_counter() - parse_started
+                def transcribe_registered():
+                    registry.mark_running(request.request_id)
+                    return _transcribe_with_cache_cleanup(request, backend=backend)
+
                 result, scheduler_timing = registry.execute(
                     request.request_id,
                     hashlib.sha256(raw_body).hexdigest(),
                     lambda: scheduler.submit_with_timing(
                         request.priority,
-                        lambda: _transcribe_with_cache_cleanup(request, backend=backend),
+                        transcribe_registered,
                         cancelled=lambda: registry.cancellation_requested(request.request_id) or self._client_disconnected(),
                     ),
                 )

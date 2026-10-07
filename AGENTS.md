@@ -6,6 +6,14 @@ This repository is the Dictation app plus the local ASR server.
 
 Do not edit the sibling `../lwhis-live` repository unless the user explicitly asks for a cross-repo task.
 
+## Dictation Latency Invariant
+
+Recognized text must be pasted as soon as it is accepted. HUD animation, progress
+estimates, minimum visibility, queue-status checks, audio cues, and clipboard
+restoration must never delay the paste. Hide or complete the HUD asynchronously
+after posting the paste shortcut. Preserve this ordering in primary and retry
+paths, and cover it with focused tests.
+
 ## Shared ASR Contract
 
 These files are shared-contract files, not product-private files:

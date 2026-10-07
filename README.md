@@ -59,6 +59,14 @@ restart. **Settings** contains the input, model, audio, and diagnostic controls.
 You can change the focused text field while recognition is running; insertion
 uses the field active when the text is ready. Longer dictations retain the
 animated estimated progress HUD, which never delays insertion.
+While the ASR request status is unknown, Dictation shows a static
+`Preparing...` HUD without a progress bar. It changes to `Queuing...` or
+`Transcribing...` when the server reports the actual phase.
+If the shared ASR server reports a request queued, Dictation shows a static
+`Queuing...` HUD until recognition starts. Queue-status checks
+run in the background and never delay the paste.
+After a queued short request starts recognition, its static `Transcribing...`
+HUD remains visible until the result is ready.
 
 Short utterances use the fast decode first. If its result fails the existing
 quality filters, speech-supported audio (including subsecond replies) gets one

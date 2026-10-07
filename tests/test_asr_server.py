@@ -53,6 +53,48 @@ class ASRServerTests(unittest.TestCase):
             capture.assert_called_once()
         self.assertEqual(backend.calls, [])
 
+    def test_request_status_tracks_queue_and_decode_without_waiting_for_backend(self):
+        from asr_scheduler import ASRRequestScheduler
+        from asr_server import create_asr_http_server
+        from dictation_queue_status import request_status
+
+        scheduler = ASRRequestScheduler()
+        release_queue, worker = self._block_scheduler(scheduler)
+        entered, release_decode = threading.Event(), threading.Event()
+        backend = FakeBackend()
+        original = backend.transcribe
+
+        def decode(*args, **kwargs):
+            entered.set()
+            release_decode.wait(3)
+            return original(*args, **kwargs)
+
+        backend.transcribe = decode
+        result = []
+        with _running_server(create_asr_http_server(backend=backend, scheduler=scheduler)) as endpoint:
+            client = ASRClient(endpoint)
+            self.addCleanup(client.close)
+            request_id = "status-test"
+            self.assertEqual(request_status(request_id, endpoint=endpoint), "unknown")
+            transcribe = threading.Thread(target=lambda: result.append(client.transcribe(
+                TranscribeRequest(audio=[0.1], model_repo="repo", request_id=request_id)
+            )))
+            transcribe.start()
+            try:
+                self._wait_pending(scheduler, 1)
+                self.assertEqual(request_status(request_id, endpoint=endpoint), "queued")
+                release_queue.set()
+                worker.join(1)
+                self.assertTrue(entered.wait(1))
+                self.assertEqual(request_status(request_id, endpoint=endpoint), "running")
+            finally:
+                release_queue.set()
+                release_decode.set()
+                transcribe.join(2)
+            self.assertFalse(transcribe.is_alive())
+            self.assertEqual(request_status(request_id, endpoint=endpoint), "completed")
+            self.assertEqual(result[0]["text"], "hello")
+
     def _block_scheduler(self, scheduler):
         entered, release = threading.Event(), threading.Event()
 

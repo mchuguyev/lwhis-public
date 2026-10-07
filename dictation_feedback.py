@@ -34,7 +34,9 @@ HUD_HIDE_WAIT_SECONDS = 0.25
 HUD_INFO_SECONDS = 0.7
 HUD_SECOND_ATTEMPT_MIN_VISIBLE_SECONDS = 0.25
 HUD_STATE_LISTENING = "listening"
+HUD_STATE_PREPARING = "preparing"
 HUD_STATE_PROCESSING = "processing"
+HUD_STATE_QUEUING = "queuing"
 HUD_STATE_SECOND_ATTEMPT = "second_attempt"
 HUD_STATE_RESTARTING = "restarting"
 HUD_STATE_LOADING = "loading"
@@ -43,7 +45,9 @@ HUD_STATE_NO_SPEECH = "no_speech"
 HUD_STATE_UNRECOGNIZED = "unrecognized"
 HUD_LABELS = {
     HUD_STATE_LISTENING: "🎙 Listening...",
+    HUD_STATE_PREPARING: "⏳ Preparing...",
     HUD_STATE_PROCESSING: "✍️ Transcribing...",
+    HUD_STATE_QUEUING: "⏳ Queuing...",
     HUD_STATE_SECOND_ATTEMPT: "✍️ Second attempt...",
     HUD_STATE_RESTARTING: "🎙 Restarting...",
     HUD_STATE_LOADING: "🎙 Loading...",
@@ -94,6 +98,8 @@ HUD_STYLES = {
     },
 }
 HUD_STYLES[HUD_STATE_SECOND_ATTEMPT] = HUD_STYLES[HUD_STATE_PROCESSING]
+HUD_STYLES[HUD_STATE_QUEUING] = HUD_STYLES[HUD_STATE_PROCESSING]
+HUD_STYLES[HUD_STATE_PREPARING] = HUD_STYLES[HUD_STATE_PROCESSING]
 
 
 def hud_frame_near_rect(anchor_rect, screen_rect, *, size=(HUD_WIDTH, HUD_HEIGHT), gap=HUD_GAP):
@@ -541,6 +547,12 @@ class DictationFeedback:
             animated=animated and not second_attempt,
             auto_hide_seconds=auto_hide_seconds,
         )
+
+    def show_queuing(self):
+        self._request_state(HUD_STATE_QUEUING, animated=False)
+
+    def show_preparing(self):
+        self._request_state(HUD_STATE_PREPARING, animated=False)
 
     def show_restarting(self):
         self._request_state(HUD_STATE_RESTARTING)

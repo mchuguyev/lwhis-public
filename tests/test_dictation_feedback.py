@@ -7,6 +7,8 @@ from dictation_feedback import (
     HUD_STATE_LISTENING,
     HUD_STATE_LOADING,
     HUD_STATE_PROCESSING,
+    HUD_STATE_PREPARING,
+    HUD_STATE_QUEUING,
     HUD_STATE_SECOND_ATTEMPT,
     HUD_STATE_RESTARTING,
     HUD_STATE_ERROR,
@@ -39,6 +41,26 @@ from dictation_language import DICTATION_LANGUAGE_ENGLISH, DICTATION_LANGUAGE_EN
 
 
 class DictationFeedbackTests(unittest.TestCase):
+    def test_preparing_hud_is_static_and_has_no_progress_fill(self):
+        feedback = DictationFeedback()
+        feedback._show_hud = Mock(return_value=True)
+        with patch("dictation_feedback.on_main_thread", side_effect=lambda action: action()):
+            feedback.show_preparing()
+        self.assertEqual(feedback._show_hud.call_args.args[0], HUD_STATE_PREPARING)
+        self.assertFalse(feedback._show_hud.call_args.kwargs["animated"])
+        self.assertFalse(hud_background_progress_visible_for_state(HUD_STATE_PREPARING))
+        self.assertIn("Preparing", hud_label_for_state(HUD_STATE_PREPARING))
+
+    def test_queuing_hud_is_static_and_has_no_progress_fill(self):
+        feedback = DictationFeedback()
+        feedback._show_hud = Mock(return_value=True)
+        with patch("dictation_feedback.on_main_thread", side_effect=lambda action: action()):
+            feedback.show_queuing()
+        self.assertEqual(feedback._show_hud.call_args.args[0], HUD_STATE_QUEUING)
+        self.assertFalse(feedback._show_hud.call_args.kwargs["animated"])
+        self.assertFalse(hud_background_progress_visible_for_state(HUD_STATE_QUEUING))
+        self.assertIn("Queuing", hud_label_for_state(HUD_STATE_QUEUING))
+
     def test_error_height_fits_the_actual_detail_without_extra_lines(self):
         for detail_height in (15.0, 30.0, 45.0):
             with self.subTest(detail_height=detail_height):

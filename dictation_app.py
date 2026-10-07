@@ -72,6 +72,7 @@ from dictation_feedback import (
     hud_clamped_processing_seconds,
     hud_estimated_processing_seconds,
 )
+from dictation_queue_status import start_request_queue_monitor
 from dictation_help import show_dictation_shortcuts_help
 from dictation_issues import issue_hud_message, issue_menu_lines, unrecognized_dictation_detail
 from dictation_readiness import READINESS_KEYS, collect_readiness, readiness_details
@@ -1933,17 +1934,6 @@ class LWhisDictation(rumps.App):
             self._log(message)
             return False
 
-    def _asr_server_healthy_for_estimate(self):
-        value = os.environ.get("LWHIS_ASR_DISABLE_SERVER", "").strip().lower()
-        if value in {"1", "true", "yes", "on"}:
-            return True
-        try:
-            from asr_server_process import is_asr_server_healthy
-
-            return is_asr_server_healthy(timeout=0.05)
-        except Exception:
-            return True
-
     def _current_processing_estimate_scale(self):
         return dictation_estimate_scale_for_model(
             self._dictation_processing_stats,
@@ -1953,7 +1943,7 @@ class LWhisDictation(rumps.App):
     def _current_rewarm_estimate(self):
         return estimated_dictation_rewarm_extra_seconds(
             model_loaded=self._dictation_model_loaded.is_set(),
-            server_healthy=self._asr_server_healthy_for_estimate(),
+            server_healthy=None,
             warmup_started_at=self._dictation_warmup_started_at,
             now_monotonic=time.monotonic(),
             last_asr_completed_wall_time=self._last_asr_completed_wall_time,
@@ -2176,17 +2166,11 @@ class LWhisDictation(rumps.App):
             complete_processing_hud = (
                 transcription_profile == DICTATION_TRANSCRIBE_PROFILE_QUALITY
             )
-            def show_processing():
+            def show_preparing():
                 self._pending_state = "processing"
-                self._dictation_feedback.show_processing(
-                    expected_seconds=expected_processing_seconds,
-                    animated=complete_processing_hud,
-                    auto_hide_seconds=(
-                        None if complete_processing_hud else 0.5
-                    ),
-                )
+                self._dictation_feedback.show_preparing()
 
-            if not self._dictation_session.run_if_current(session_token, show_processing):
+            if not self._dictation_session.run_if_current(session_token, show_preparing):
                 return
             beam_available = whisper_backend.beam_search_available()
             decode_label = dictation_decode_label(
@@ -2240,7 +2224,7 @@ class LWhisDictation(rumps.App):
                 initial_prompt = self._current_initial_prompt(language_mode=language_mode)
 
                 def run_dictation_asr(*, profile, language_override=None, without_prompt=False,
-                                      recover_empty_quality=False):
+                                      recover_empty_quality=False, second_attempt=False):
                     if not self._dictation_session.is_current(session_token):
                         raise RuntimeError("session cancelled")
                     request_prompt = None if without_prompt else initial_prompt
@@ -2273,9 +2257,47 @@ class LWhisDictation(rumps.App):
                         self._active_dictation_asr_request = active
                     if not self._dictation_session.run_if_current(session_token, track_request):
                         raise RuntimeError("session cancelled")
+                    queue_was_shown = False
+                    def show_queued():
+                        def update():
+                            nonlocal queue_was_shown
+                            if self._active_dictation_asr_request == active:
+                                queue_was_shown = True
+                                self._dictation_feedback.show_queuing()
+                        self._dictation_session.run_if_current(session_token, update)
+
+                    def show_running():
+                        def update():
+                            if self._active_dictation_asr_request == active:
+                                if second_attempt and not queue_was_shown:
+                                    return
+                                self._dictation_feedback.show_processing(
+                                    expected_seconds=expected_processing_seconds,
+                                    animated=complete_processing_hud and not second_attempt,
+                                    auto_hide_seconds=(
+                                        None if complete_processing_hud or second_attempt or queue_was_shown
+                                        else 0.5
+                                    ),
+                                    second_attempt=second_attempt,
+                                )
+                        self._dictation_session.run_if_current(session_token, update)
+
+                    queue_monitor = None
+                    try:
+                        queue_monitor = start_request_queue_monitor(
+                            request.request_id, on_queued=show_queued, on_running=show_running,
+                        )
+                    except Exception as exc:
+                        self._log(f"[dictation] ASR queue status unavailable: {exc}")
+                    if queue_monitor is None and os.environ.get(
+                        "LWHIS_ASR_DISABLE_SERVER", ""
+                    ).strip().lower() in {"1", "true", "yes", "on"}:
+                        show_running()
                     try:
                         response = asr.transcribe(request)
                     finally:
+                        if queue_monitor is not None:
+                            queue_monitor.set()
                         if getattr(self, "_active_dictation_asr_request", None) == active:
                             self._active_dictation_asr_request = None
                     elapsed = time.monotonic() - started_at
@@ -2417,6 +2439,7 @@ class LWhisDictation(rumps.App):
                             language_override=fallback_language,
                             without_prompt=retry_without_prompt,
                             recover_empty_quality=fallback_reason == "empty_quality",
+                            second_attempt=True,
                         )
                         recent["fallback"] = {
                             "profile": fallback_profile,

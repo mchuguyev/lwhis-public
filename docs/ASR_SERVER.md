@@ -44,6 +44,11 @@ Dictation may start the server in process-management helpers. The companion Live
 ## Shared Contract
 
 Requests use `TranscribeRequest` from `asr.py` and JSON helpers from `asr_transport.py`. Keep these files synchronized with the Live repository.
+Dictation can query `GET /v1/request-status?request_id=...` while a request is
+in flight. It returns `queued`, `running`, `completed`, or `unknown`; this is
+the current state, not a prediction of queue duration. Status reads do not
+run inference. Older servers without this optional endpoint leave the HUD's
+neutral `Preparing...` state visible until the request finishes.
 
 ## Scheduling And Cancellation
 
