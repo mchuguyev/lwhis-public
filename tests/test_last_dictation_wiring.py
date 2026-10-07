@@ -146,6 +146,7 @@ class DictationMenuLayoutTests(unittest.TestCase):
         }
         app = SimpleNamespace(
             _last_dictation_text=text, _dictation_input_name=lambda _: "Default",
+            _processed_requests_total=2275,
             _audio_mode="duck", _dictation_input_index=None, _dictation_model_key="turbo",
             _dictation_debug_capture=False,
             _last_issue=None,
@@ -159,21 +160,35 @@ class DictationMenuLayoutTests(unittest.TestCase):
                      "_on_copy_issue_details"):
             setattr(app, name, Mock())
         app._on_retry_last_dictation = Mock()
-        for name in ("_make_menu_items", "_make_submenu", "_make_dictation_menu",
+        for name in ("_processed_requests_title", "_make_menu_items", "_make_submenu", "_make_dictation_menu",
                      "_make_model_submenu", "_make_input_submenu", "_make_issue_menu", "_refresh_issue_menu",
                      "_refresh_retry_last_item"):
             setattr(app, name, MethodType(app_method(name, scope), app))
         return app
 
-    def test_copy_is_only_item_in_its_group_and_settings_are_below(self):
+    def test_copy_and_read_only_count_share_top_group_above_settings(self):
         app = self.make_app("Restored text")
         items = app._make_menu_items(devices=[])
         index = items.index(app._copy_last_item)
         self.assertEqual(index, 0)
-        self.assertIsNone(items[index + 1])
-        self.assertTrue(items[index + 2].title.endswith("Settings"))
-        self.assertTrue(any("Model:" in item.title for item in items[index + 2].children if item))
+        self.assertIs(items[index + 1], app._processed_requests_item)
+        self.assertEqual(items[index + 1].title, "Dictations pasted: 2,275")
+        self.assertFalse(items[index + 1].enabled)
+        self.assertIsNone(items[index + 2])
+        self.assertTrue(items[index + 3].title.endswith("Settings"))
+        self.assertTrue(any("Model:" in item.title for item in items[index + 3].children if item))
         self.assertIs(app._copy_last_item.callback, app._on_copy_last_dictation)
+
+    def test_processed_request_count_updates_without_rebuilding_menu(self):
+        app = self.make_app("Restored text")
+        app._make_menu_items(devices=[])
+        item = app._processed_requests_item
+        app._processed_requests_total = 2276
+        app._issue_until = None
+        app_method("_poll_feedback_state", {"time": time})(app)
+        self.assertIs(app._processed_requests_item, item)
+        self.assertEqual(item.title, "Dictations pasted: 2,276")
+        self.assertFalse(item.enabled)
 
     def test_settings_group_input_last_dictation_and_diagnostics(self):
         app = self.make_app("")

@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 from dictation_queue_status import (
     FIRST_STATUS_CHECK_SECONDS,
     QUEUED_STATUS_POLL_SECONDS,
+    SECOND_ATTEMPT_FIRST_STATUS_CHECK_SECONDS,
     UNKNOWN_STATUS_POLL_SECONDS,
     monitor_request_queue,
     start_request_queue_monitor,
@@ -82,3 +83,15 @@ class DictationQueueStatusTests(unittest.TestCase):
                 "local", on_queued=Mock(), on_running=Mock(),
             ))
         thread.assert_not_called()
+
+    def test_second_attempt_can_delay_first_status_check_without_delaying_request(self):
+        with patch("dictation_queue_status.threading.Thread") as thread:
+            stop = start_request_queue_monitor(
+                "retry", on_queued=Mock(), on_running=Mock(),
+                first_check_seconds=SECOND_ATTEMPT_FIRST_STATUS_CHECK_SECONDS,
+            )
+        self.assertIsInstance(stop, threading.Event)
+        self.assertEqual(
+            thread.call_args.kwargs["kwargs"]["first_check_seconds"], 0.25,
+        )
+        thread.return_value.start.assert_called_once()

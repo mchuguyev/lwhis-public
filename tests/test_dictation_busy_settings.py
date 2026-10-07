@@ -107,12 +107,16 @@ class DictationBusySettingsTests(unittest.TestCase):
         app = SimpleNamespace(_settings={}, _dictation_input_index=None, _dictation_model_key="turbo",
                               _audio_mode="off", _dictation_debug_capture=False,
                               _dictation_processing_stats={}, _prompt_glossary_terms=(),
+                              _processed_requests_total=2275,
+                              _settings_lock=threading.RLock(),
                               _log=Mock(), _report_dictation_issue=Mock())
         scope = {"save_app_settings": save, "APP_SETTINGS_DIR": "/tmp/settings",
                  "DICTATION_DEBUG_SETTINGS_KEY": "debug", "DICTATION_DEBUG_USER_SET_SETTINGS_KEY": "debug_user",
+                 "DICTATION_PROCESSED_REQUESTS_SETTINGS_KEY": "dictation_processed_requests",
                  "dictation_processing_stats_to_settings": lambda stats: {}}
         app_method("_save_settings", scope)(app)
         self.assertEqual(app._settings["dictation_model_key"], "turbo")
+        self.assertEqual(app._settings["dictation_processed_requests"], 2275)
         self.assertEqual(app._report_dictation_issue.call_args.args[0], "Settings not saved")
         self.assertIn("disk full", app._report_dictation_issue.call_args.args[1])
         self.assertFalse(app._report_dictation_issue.call_args.kwargs["show_hud"])

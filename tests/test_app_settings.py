@@ -79,6 +79,8 @@ class AppSettingsStoreTests(unittest.TestCase):
                         "sample_count": 3,
                     }
                 },
+                "dictation_processing_stats_version": 2,
+                "dictation_processed_requests": 2275,
                 "live_processing_stats": {
                     "diarization": {
                         "duration_ratio": 0.25,
@@ -91,7 +93,17 @@ class AppSettingsStoreTests(unittest.TestCase):
 
         self.assertIn("dictation_processing_stats", dictation)
         self.assertNotIn("dictation_processing_stats", live)
+        self.assertEqual(dictation["dictation_processing_stats_version"], 2)
+        self.assertEqual(dictation["dictation_processed_requests"], 2275)
+        self.assertNotIn("dictation_processed_requests", live)
         self.assertIn("live_processing_stats", live)
+
+    def test_processed_request_count_rejects_invalid_or_negative_values(self):
+        from app_settings import normalized_processed_requests
+
+        self.assertEqual(normalized_processed_requests("2275"), 2275)
+        for value in (None, True, -3, "not a number"):
+            self.assertEqual(normalized_processed_requests(value), 0)
 
     def test_split_files_override_legacy_settings(self):
         from app_settings import DICTATION_SETTINGS_NAME, load_app_settings

@@ -6,7 +6,13 @@ This repository is the Dictation app plus the local ASR server.
 
 Do not edit the sibling `../lwhis-live` repository unless the user explicitly asks for a cross-repo task.
 
-## Dictation Latency Invariant
+## Primary Product Priority: Speed
+
+The fastest possible path from speech to pasted text is the highest product
+priority. No feature, diagnostic, UI state, persistence step, or refactor may
+slow capture, ASR processing, or paste without explicitly surfacing the measured
+or expected latency cost to the user and deciding that trade-off together.
+Keep nonessential work off the critical path and test latency-sensitive changes.
 
 Recognized text must be pasted as soon as it is accepted. HUD animation, progress
 estimates, minimum visibility, queue-status checks, audio cues, and clipboard

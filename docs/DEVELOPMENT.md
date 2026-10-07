@@ -1,5 +1,12 @@
 # Development
 
+## Primary Priority: Speech-to-Paste Latency
+
+Optimize for the earliest possible paste. Keep HUD updates, diagnostics, and
+settings writes off the capture, recognition, and paste critical path. If a
+change might increase latency, quantify or estimate the cost and raise the
+trade-off explicitly before accepting it. The HUD must never hold the paste.
+
 ## Repository Boundary
 
 This repository owns:

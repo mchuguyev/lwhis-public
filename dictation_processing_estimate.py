@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass
 
+from dictation_language import DICTATION_LANGUAGE_ENGLISH, DICTATION_LANGUAGE_ENGLISH_RUSSIAN
+
 
 DICTATION_PROCESSING_STATS_SETTINGS_KEY = "dictation_processing_stats"
+DICTATION_PROCESSING_STATS_VERSION_SETTINGS_KEY = "dictation_processing_stats_version"
+DICTATION_PROCESSING_STATS_VERSION = 2
 DICTATION_PROCESSING_ESTIMATE_DEFAULT_SCALE = 1.0
 DICTATION_PROCESSING_ESTIMATE_MIN_SCALE = 0.2
 DICTATION_PROCESSING_ESTIMATE_MAX_SCALE = 3.0
 DICTATION_PROCESSING_ESTIMATE_MIN_SAMPLE_AUDIO_SECONDS = 1.0
 DICTATION_PROCESSING_ESTIMATE_MIN_EXPECTED_SECONDS = 0.25
+DICTATION_MODE_ESTIMATE_PRIOR_SECONDS = 2.0
+DICTATION_MODE_ESTIMATE_HISTORY_SECONDS = 24.0
 DICTATION_REWARM_EXTRA_DEFAULT_SECONDS = 18.0
 DICTATION_REWARM_EXTRA_MIN_SECONDS = 4.0
 DICTATION_REWARM_EXTRA_MAX_SECONDS = 30.0
@@ -72,6 +79,30 @@ def clamp_dictation_processing_estimate_scale(value):
     )
 
 
+def dictation_processing_stats_key(model_key, language_mode=None):
+    model_key = str(model_key or "").strip()
+    if not model_key:
+        return ""
+    if language_mode in {DICTATION_LANGUAGE_ENGLISH, DICTATION_LANGUAGE_ENGLISH_RUSSIAN}:
+        return f"{model_key}:{language_mode}"
+    return model_key
+
+
+def observed_dictation_processing_seconds(result, *, route, fallback_seconds):
+    if route == "server":
+        timing = result.get("_server_timing") if isinstance(result, dict) else None
+        value = timing.get("processing_seconds") if isinstance(timing, dict) else None
+    elif route == "in_process":
+        value = fallback_seconds
+    else:
+        return None
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    return seconds if math.isfinite(seconds) and seconds > 0.0 else None
+
+
 def _legacy_totals_from_scale(*, scale, sample_count):
     if sample_count <= 0:
         return 0.0, 0.0
@@ -118,12 +149,28 @@ def normalize_dictation_processing_stats(value):
     return result
 
 
-def dictation_estimate_scale_for_model(stats, model_key):
-    model_key = str(model_key or "").strip()
-    if not model_key:
+def dictation_processing_stats_from_settings(settings):
+    if not isinstance(settings, dict):
+        return {}
+    if settings.get(DICTATION_PROCESSING_STATS_VERSION_SETTINGS_KEY) != DICTATION_PROCESSING_STATS_VERSION:
+        return {}
+    return normalize_dictation_processing_stats(settings.get(DICTATION_PROCESSING_STATS_SETTINGS_KEY))
+
+
+def legacy_dictation_request_lower_bound(stats):
+    normalized = normalize_dictation_processing_stats(stats)
+    return max(
+        (record["sample_count"] for key, record in normalized.items() if ":" not in key),
+        default=0,
+    )
+
+
+def dictation_estimate_scale_for_model(stats, model_key, *, language_mode=None):
+    key = dictation_processing_stats_key(model_key, language_mode)
+    if not key:
         return DICTATION_PROCESSING_ESTIMATE_DEFAULT_SCALE
     normalized = normalize_dictation_processing_stats(stats)
-    return normalized.get(model_key, {}).get(
+    return normalized.get(key, {}).get(
         "estimate_scale",
         DICTATION_PROCESSING_ESTIMATE_DEFAULT_SCALE,
     )
@@ -136,8 +183,9 @@ def update_dictation_model_estimate_scale(
     audio_duration_seconds,
     expected_seconds,
     elapsed_seconds,
+    language_mode=None,
 ):
-    model_key = str(model_key or "").strip()
+    model_key = dictation_processing_stats_key(model_key, language_mode)
     normalized = normalize_dictation_processing_stats(stats)
     if not model_key:
         return normalized
@@ -155,14 +203,16 @@ def update_dictation_model_estimate_scale(
         return normalized
 
     sample_scale = clamp_dictation_processing_estimate_scale(elapsed / expected)
+    mode_specific = language_mode in {DICTATION_LANGUAGE_ENGLISH, DICTATION_LANGUAGE_ENGLISH_RUSSIAN}
+    prior_seconds = DICTATION_MODE_ESTIMATE_PRIOR_SECONDS if mode_specific else 0.0
     current = normalized.get(
         model_key,
         {
             "estimate_scale": DICTATION_PROCESSING_ESTIMATE_DEFAULT_SCALE,
             "sample_count": 0,
             "total_audio_seconds": 0.0,
-            "total_expected_seconds": 0.0,
-            "total_elapsed_seconds": 0.0,
+            "total_expected_seconds": prior_seconds,
+            "total_elapsed_seconds": prior_seconds,
         },
     )
     old_count = int(current.get("sample_count", 0))
@@ -176,6 +226,10 @@ def update_dictation_model_estimate_scale(
     total_audio_seconds = float(current.get("total_audio_seconds") or 0.0) + audio_duration
     total_expected_seconds += expected
     total_elapsed_seconds += sample_scale * expected
+    if mode_specific and total_expected_seconds > DICTATION_MODE_ESTIMATE_HISTORY_SECONDS:
+        weight = DICTATION_MODE_ESTIMATE_HISTORY_SECONDS / total_expected_seconds
+        total_expected_seconds *= weight
+        total_elapsed_seconds *= weight
     estimate_scale = total_elapsed_seconds / total_expected_seconds
     normalized[model_key] = {
         "estimate_scale": clamp_dictation_processing_estimate_scale(estimate_scale),
@@ -190,6 +244,7 @@ def update_dictation_model_estimate_scale(
 def dictation_processing_stats_to_settings(stats):
     return {
         DICTATION_PROCESSING_STATS_SETTINGS_KEY: normalize_dictation_processing_stats(stats),
+        DICTATION_PROCESSING_STATS_VERSION_SETTINGS_KEY: DICTATION_PROCESSING_STATS_VERSION,
     }
 
 

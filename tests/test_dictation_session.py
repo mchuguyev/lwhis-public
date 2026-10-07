@@ -12,6 +12,8 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 import dictation_language
+import dictation_processing_estimate
+import dictation_queue_status
 import dictation_quality
 import dictation_issues
 import dictation_input
@@ -26,6 +28,8 @@ def app_method(name, namespace=None):
     scope = dict(vars(dictation_quality))
     scope.update({"uuid": uuid, "replace": replace})
     scope.update(vars(dictation_language))
+    scope.update(vars(dictation_processing_estimate))
+    scope.update(vars(dictation_queue_status))
     scope.update(vars(dictation_issues))
     scope.update(vars(dictation_input))
     scope.update(namespace or {})
@@ -167,17 +171,19 @@ class DictationSessionTests(unittest.TestCase):
             return next(responses)
 
         app, namespace = self.short_app(decode)
-        app._dictation_feedback.show_preparing.side_effect = lambda: events.append("preparing")
         app._dictation_feedback.show_processing.side_effect = lambda **kwargs: events.append(
             "second_hud" if kwargs.get("second_attempt") else "first_hud"
         )
         app._insert.side_effect = lambda text: events.append("paste") or True
         app._save_recent_dictation.side_effect = lambda **kwargs: events.append("diagnostic")
+        app._save_settings.side_effect = lambda: events.append("save")
         token = app._dictation_session.start_capture()
         app_method("_transcribe", namespace)(app, session_token=token)
         self.assertEqual(events[:7], [
-            "preparing", "first_hud", "asr", "second_hud", "asr", "paste", "diagnostic",
+            "first_hud", "asr", "second_hud", "asr", "paste", "diagnostic", "save",
         ])
+        self.assertEqual(app._processed_requests_total, 1)
+        app._save_settings.assert_called_once()
         self.assertTrue(app._dictation_feedback.hide_processing.call_args.kwargs[
             "respect_second_attempt_minimum"
         ])
@@ -206,13 +212,12 @@ class DictationSessionTests(unittest.TestCase):
             return {"text": "All right.", "language": "en"}
 
         app, namespace = self.short_app(decode)
-        app._dictation_feedback.show_preparing.side_effect = lambda: events.append("preparing")
         app._dictation_feedback.show_processing.side_effect = lambda **kwargs: events.append("show")
         app._insert.side_effect = lambda text: events.append("paste") or True
         app._dictation_feedback.hide_processing.side_effect = lambda **kwargs: events.append("hide")
         token = app._dictation_session.start_capture()
         app_method("_transcribe", namespace)(app, session_token=token)
-        self.assertEqual(events[:5], ["preparing", "show", "asr", "paste", "hide"])
+        self.assertEqual(events[:5], ["hide", "show", "asr", "paste", "hide"])
         app._insert.assert_called_once_with("All right.")
         app._dictation_feedback.show_processing.assert_called_once_with(
             expected_seconds=1.0, animated=False, auto_hide_seconds=0.5,
@@ -228,16 +233,16 @@ class DictationSessionTests(unittest.TestCase):
             return {"text": "All right.", "language": "en"}
 
         app, namespace = self.short_app(decode)
-        app._dictation_feedback.show_preparing.side_effect = lambda: events.append("preparing")
         app._insert.side_effect = lambda text: events.append("paste") or True
         app._dictation_feedback.hide_processing.side_effect = lambda **kwargs: events.append("hide")
         namespace["start_request_queue_monitor"] = lambda request_id, **callbacks: threading.Event()
         token = app._dictation_session.start_capture()
         app_method("_transcribe", namespace)(app, session_token=token)
-        self.assertEqual(events[:4], ["preparing", "asr", "paste", "hide"])
+        self.assertEqual(events[:4], ["hide", "asr", "paste", "hide"])
         app._dictation_feedback.show_processing.assert_not_called()
+        self.assertEqual(app._processed_requests_total, 1)
 
-    def test_unavailable_queue_monitor_keeps_neutral_hud_without_delaying_asr(self):
+    def test_unavailable_queue_monitor_keeps_hud_hidden_without_delaying_asr(self):
         events = []
 
         def decode(_request):
@@ -245,13 +250,12 @@ class DictationSessionTests(unittest.TestCase):
             return {"text": "All right.", "language": "en"}
 
         app, namespace = self.short_app(decode)
-        app._dictation_feedback.show_preparing.side_effect = lambda: events.append("preparing")
         app._dictation_feedback.show_processing.side_effect = lambda **kwargs: events.append("transcribing")
         app._insert.side_effect = lambda text: events.append("paste") or True
         namespace["start_request_queue_monitor"] = lambda request_id, **callbacks: None
         token = app._dictation_session.start_capture()
         app_method("_transcribe", namespace)(app, session_token=token)
-        self.assertEqual(events[:3], ["preparing", "asr", "paste"])
+        self.assertEqual(events[:2], ["asr", "paste"])
         app._dictation_feedback.show_processing.assert_not_called()
 
     def test_in_process_asr_shows_transcribing_without_queue_lookup(self):
@@ -275,7 +279,6 @@ class DictationSessionTests(unittest.TestCase):
             return {"text": "Ready now.", "language": "en"}
 
         app, namespace = self.long_app(decode)
-        app._dictation_feedback.show_preparing.side_effect = lambda: events.append("preparing")
         app._dictation_feedback.show_queuing.side_effect = lambda: events.append("queuing")
         app._dictation_feedback.show_processing.side_effect = lambda **kwargs: events.append(
             "transcribing"
@@ -288,12 +291,13 @@ class DictationSessionTests(unittest.TestCase):
         token = app._dictation_session.start_capture()
         app_method("_transcribe", namespace)(app, session_token=token)
         self.assertEqual(events[:6], [
-            "preparing", "queuing", "transcribing", "asr_done", "paste", "hide",
+            "hide", "queuing", "transcribing", "asr_done", "paste", "hide",
         ])
         monitor_callbacks[0]["on_queued"]()
         self.assertEqual(events.count("queuing"), 1)
 
     def test_queued_second_attempt_resumes_without_progress_bar(self):
+        events = []
         responses = iter([{"text": ".", "language": "en"},
                           {"text": "All right.", "language": "en"}])
         monitor_callbacks = []
@@ -305,14 +309,38 @@ class DictationSessionTests(unittest.TestCase):
             return next(responses)
 
         app, namespace = self.short_app(decode)
+        app._dictation_feedback.show_queuing.side_effect = lambda: events.append("queued")
+        app._dictation_feedback.show_processing.side_effect = lambda **kwargs: events.append(
+            "second_attempt" if kwargs.get("second_attempt") else "transcribing"
+        )
+        app._insert.side_effect = lambda text: events.append("paste") or True
         namespace["start_request_queue_monitor"] = lambda request_id, **callbacks: (
             monitor_callbacks.append(callbacks) or threading.Event()
         )
         token = app._dictation_session.start_capture()
         app_method("_transcribe", namespace)(app, session_token=token)
+        self.assertEqual(events, ["queued", "second_attempt", "paste"])
         app._dictation_feedback.show_queuing.assert_called_once()
         self.assertTrue(app._dictation_feedback.show_processing.call_args.kwargs["second_attempt"])
         self.assertFalse(app._dictation_feedback.show_processing.call_args.kwargs["animated"])
+
+    def test_fast_second_attempt_pastes_without_waiting_for_status_or_hud(self):
+        events = []
+        first_checks = []
+        responses = iter([{"text": ".", "language": "en"},
+                          {"text": "All right.", "language": "en"}])
+        app, namespace = self.short_app(lambda request: events.append("asr") or next(responses))
+        app._insert.side_effect = lambda text: events.append("paste") or True
+        def monitor(request_id, **callbacks):
+            first_checks.append(callbacks["first_check_seconds"])
+            return threading.Event()
+        namespace["start_request_queue_monitor"] = monitor
+        token = app._dictation_session.start_capture()
+        app_method("_transcribe", namespace)(app, session_token=token)
+        self.assertEqual(first_checks, [0.1, 0.25])
+        self.assertEqual(events, ["asr", "asr", "paste"])
+        app._dictation_feedback.show_processing.assert_not_called()
+        app._dictation_feedback.show_queuing.assert_not_called()
 
     def test_queued_short_request_keeps_static_hud_until_paste(self):
         callbacks = []
@@ -328,7 +356,6 @@ class DictationSessionTests(unittest.TestCase):
         )
         token = app._dictation_session.start_capture()
         app_method("_transcribe", namespace)(app, session_token=token)
-        app._dictation_feedback.show_preparing.assert_called_once()
         app._dictation_feedback.show_processing.assert_called_once()
         running = app._dictation_feedback.show_processing.call_args
         self.assertIsNone(running.kwargs["auto_hide_seconds"])
@@ -345,6 +372,8 @@ class DictationSessionTests(unittest.TestCase):
         app._save_last_dictation.assert_called_once()
         app._report_dictation_issue.assert_not_called()
         app._dictation_feedback.show_unrecognized.assert_called_once()
+        self.assertEqual(app._processed_requests_total, 0)
+        app._save_settings.assert_not_called()
 
     def test_cancel_during_short_retry_never_inserts_or_replaces_last_dictation(self):
         app, namespace = self.short_app(None)
@@ -362,6 +391,34 @@ class DictationSessionTests(unittest.TestCase):
         app._insert.assert_not_called()
         app._save_last_dictation.assert_not_called()
         app._dictation_feedback.show_unrecognized.assert_not_called()
+        self.assertEqual(app._processed_requests_total, 0)
+
+    def test_each_pasted_dictation_increments_persistent_count_once(self):
+        app, namespace = self.short_app(lambda request: {"text": "All right.", "language": "en"})
+        for _ in range(2):
+            token = app._dictation_session.start_capture()
+            app_method("_transcribe", namespace)(app, session_token=token)
+        self.assertEqual(app._processed_requests_total, 2)
+        self.assertEqual(app._save_settings.call_count, 2)
+
+    def test_failed_paste_does_not_increment_count(self):
+        app, namespace = self.short_app(lambda request: {"text": "All right.", "language": "en"})
+        app._insert.return_value = False
+        token = app._dictation_session.start_capture()
+        app_method("_transcribe", namespace)(app, session_token=token)
+        app._insert.assert_called_once_with("All right.")
+        self.assertEqual(app._processed_requests_total, 0)
+        app._save_settings.assert_not_called()
+
+    def test_long_pasted_dictation_increments_count(self):
+        app, namespace = self.long_app(lambda request: {
+            "text": "This longer recording is ready to paste.", "language": "en",
+        })
+        token = app._dictation_session.start_capture()
+        app_method("_transcribe", namespace)(app, session_token=token)
+        app._insert.assert_called_once()
+        self.assertEqual(app._processed_requests_total, 1)
+        app._save_settings.assert_called_once()
 
     def test_subsecond_silence_is_not_retried(self):
         decode = Mock()
@@ -611,7 +668,7 @@ class DictationSessionTests(unittest.TestCase):
         )
 
     def test_cold_runs_do_not_train_warm_processing_scale(self):
-        update_stats = Mock(return_value={"turbo": {"estimate_scale": 1.2, "sample_count": 1}})
+        update_stats = Mock(return_value={"turbo:english": {"estimate_scale": 1.2, "sample_count": 1}})
         app = SimpleNamespace(
             _dictation_processing_stats={}, _hud_processing_estimate_scale=1.0,
             _current_processing_estimate_scale=Mock(return_value=1.2),
@@ -621,7 +678,8 @@ class DictationSessionTests(unittest.TestCase):
             "update_dictation_model_estimate_scale": update_stats,
         })
         options = dict(
-            model_key="turbo", transcription_profile=dictation_quality.DICTATION_TRANSCRIBE_PROFILE_QUALITY,
+            model_key="turbo", language_mode=dictation_language.DICTATION_LANGUAGE_ENGLISH,
+            transcription_profile=dictation_quality.DICTATION_TRANSCRIBE_PROFILE_QUALITY,
             audio_duration_seconds=10.0, base_processing_seconds=2.0,
             actual_processing_seconds=6.0, fallback_ran=False, error=None,
         )
@@ -631,6 +689,25 @@ class DictationSessionTests(unittest.TestCase):
         update(app, rewarm_reason="warm", **options)
         update_stats.assert_called_once()
         self.assertEqual(update_stats.call_args.kwargs["elapsed_seconds"], 6.0)
+
+    def test_quality_estimate_trains_on_server_processing_time_by_language_mode(self):
+        app, namespace = self.long_app(lambda request: {
+            "text": "Ready now.", "language": "ru",
+            "_server_timing": {
+                "queue_wait_seconds": 8.0,
+                "processing_seconds": 1.25,
+            },
+        })
+        namespace["asr"].last_transcribe_route = lambda: "server"
+        token = app._dictation_session.start_capture()
+        app_method("_transcribe", namespace)(
+            app, session_token=token,
+            language_mode=dictation_language.DICTATION_LANGUAGE_ENGLISH_RUSSIAN,
+        )
+        kwargs = app._update_processing_estimate_scale.call_args.kwargs
+        self.assertEqual(kwargs["language_mode"], "english_russian")
+        self.assertEqual(kwargs["actual_processing_seconds"], 1.25)
+        app._insert.assert_called_once_with("Ready now.")
 
     def test_idle_heuristic_does_not_train_cold_start_extra(self):
         update_extra = Mock(return_value=9.0)
@@ -659,6 +736,7 @@ class DictationSessionTests(unittest.TestCase):
         app._insert.assert_not_called()
         self.assertFalse(app._processing)
         self.assertEqual(app._dictation_session.state, "idle")
+        self.assertEqual(app._processed_requests_total, 0)
         app._dictation_feedback.show_no_speech.assert_called_once()
         app._report_dictation_issue.assert_not_called()
 
@@ -669,17 +747,19 @@ class DictationSessionTests(unittest.TestCase):
         model_loaded.set()
         feedback = SimpleNamespace(
             hide_processing=Mock(), show_processing=Mock(),
-            show_preparing=Mock(), show_queuing=Mock(),
+            show_queuing=Mock(),
             show_no_speech=Mock(), show_unrecognized=Mock(),
         )
         app = SimpleNamespace(
             _dictation_session=DictationSessionController(), _frames=frames,
             _dictation_feedback=feedback, _log=Mock(), _dictation_model_key="turbo",
             _hud_processing_estimate_scale=1.0, _dictation_model_loaded=model_loaded,
+            _current_processing_estimate_scale=lambda **kwargs: 1.0,
             _current_rewarm_estimate=lambda: SimpleNamespace(extra_seconds=0.0, reason="warm"),
             _current_initial_prompt=lambda **kwargs: None, _mark_asr_activity_completed=Mock(),
             _clean_transcribed_text=lambda text, **kwargs: (text, (), {}), _insert=Mock(),
             _save_last_dictation=Mock(), _save_recent_dictation=Mock(),
+            _processed_requests_total=0, _save_settings=Mock(),
             _update_processing_estimate_scale=Mock(),
             _update_rewarm_extra_estimate=Mock(),
             _report_dictation_issue=Mock(),
@@ -689,7 +769,7 @@ class DictationSessionTests(unittest.TestCase):
         namespace = {
             "np": np, "os": os, "time": time, "SAMPLE_RATE": 16000,
             "MODELS": {"turbo": "test-model"}, "threading": SimpleNamespace(Timer=Mock()),
-            "asr": SimpleNamespace(transcribe=decode, last_transcribe_route=lambda: "test"),
+            "asr": SimpleNamespace(transcribe=decode, last_transcribe_route=lambda: "in_process"),
             "start_request_queue_monitor": lambda request_id, **callbacks: (
                 callbacks["on_running"]() or threading.Event()
             ),

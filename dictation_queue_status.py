@@ -9,6 +9,7 @@ from asr_server_process import asr_server_endpoint
 
 
 FIRST_STATUS_CHECK_SECONDS = 0.1
+SECOND_ATTEMPT_FIRST_STATUS_CHECK_SECONDS = 0.25
 UNKNOWN_STATUS_POLL_SECONDS = 0.1
 QUEUED_STATUS_POLL_SECONDS = 0.25
 
@@ -56,13 +57,16 @@ def monitor_request_queue(
             return
 
 
-def start_request_queue_monitor(request_id, *, on_queued, on_running):
+def start_request_queue_monitor(
+    request_id, *, on_queued, on_running, first_check_seconds=FIRST_STATUS_CHECK_SECONDS,
+):
     if os.environ.get("LWHIS_ASR_DISABLE_SERVER", "").strip().lower() in {"1", "true", "yes", "on"}:
         return None
     stop = threading.Event()
     threading.Thread(
         target=monitor_request_queue,
         args=(request_id, stop, on_queued, on_running),
+        kwargs={"first_check_seconds": first_check_seconds},
         name="lwhis-asr-queue-status",
         daemon=True,
     ).start()

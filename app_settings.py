@@ -6,7 +6,10 @@ import json
 from pathlib import Path
 
 from dictation_debug import DICTATION_DEBUG_SETTINGS_KEY, DICTATION_DEBUG_USER_SET_SETTINGS_KEY
-from dictation_processing_estimate import DICTATION_PROCESSING_STATS_SETTINGS_KEY
+from dictation_processing_estimate import (
+    DICTATION_PROCESSING_STATS_SETTINGS_KEY,
+    DICTATION_PROCESSING_STATS_VERSION_SETTINGS_KEY,
+)
 
 
 LEGACY_SETTINGS_NAME = "settings.json"
@@ -14,6 +17,7 @@ DICTATION_SETTINGS_NAME = "settings.dictation.json"
 LIVE_SETTINGS_NAME = "settings.live.json"
 SHARED_SETTINGS_NAME = "settings.shared.json"
 LIVE_PROCESSING_STATS_SETTINGS_KEY = "live_processing_stats"
+DICTATION_PROCESSED_REQUESTS_SETTINGS_KEY = "dictation_processed_requests"
 
 DICTATION_SETTINGS_KEYS = frozenset({
     "mic_index",
@@ -22,6 +26,8 @@ DICTATION_SETTINGS_KEYS = frozenset({
     "dictation_model_key",
     "audio_mode",
     DICTATION_PROCESSING_STATS_SETTINGS_KEY,
+    DICTATION_PROCESSING_STATS_VERSION_SETTINGS_KEY,
+    DICTATION_PROCESSED_REQUESTS_SETTINGS_KEY,
     DICTATION_DEBUG_SETTINGS_KEY,
     DICTATION_DEBUG_USER_SET_SETTINGS_KEY,
 })
@@ -50,6 +56,15 @@ SHARED_SETTINGS_KEYS = frozenset({
     "prompt_glossary_candidates",
     "prompt_glossary_dismissed_terms",
 })
+
+
+def normalized_processed_requests(value):
+    if isinstance(value, bool):
+        return 0
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
 
 
 def _read_json(path):

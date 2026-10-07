@@ -20,7 +20,12 @@ import whisper_backend
 from app_locks import AppLockError, acquire_lock_files
 from app_mode import APP_MODE_DICTATION, app_mode_config, status_title_for_app_mode
 from app_paths import dictation_logs_dir, dictation_runtime_dir, dictation_settings_dir
-from app_settings import load_app_settings, save_app_settings
+from app_settings import (
+    DICTATION_PROCESSED_REQUESTS_SETTINGS_KEY,
+    load_app_settings,
+    normalized_processed_requests,
+    save_app_settings,
+)
 from appkit_ui import on_main_thread
 from asr_audio_filter import asr_audio_trim_metadata
 from asr_models import MODELS
@@ -72,7 +77,11 @@ from dictation_feedback import (
     hud_clamped_processing_seconds,
     hud_estimated_processing_seconds,
 )
-from dictation_queue_status import start_request_queue_monitor
+from dictation_queue_status import (
+    FIRST_STATUS_CHECK_SECONDS,
+    SECOND_ATTEMPT_FIRST_STATUS_CHECK_SECONDS,
+    start_request_queue_monitor,
+)
 from dictation_help import show_dictation_shortcuts_help
 from dictation_issues import issue_hud_message, issue_menu_lines, unrecognized_dictation_detail
 from dictation_readiness import READINESS_KEYS, collect_readiness, readiness_details
@@ -81,10 +90,13 @@ from dictation_processing_estimate import (
     DICTATION_PROCESSING_STATS_SETTINGS_KEY,
     DICTATION_REWARM_EXTRA_DEFAULT_SECONDS,
     dictation_estimate_scale_for_model,
+    dictation_processing_stats_key,
+    dictation_processing_stats_from_settings,
     dictation_processing_stats_to_settings,
     estimated_dictation_processing_seconds,
     estimated_dictation_rewarm_extra_seconds,
-    normalize_dictation_processing_stats,
+    legacy_dictation_request_lower_bound,
+    observed_dictation_processing_seconds,
     update_dictation_model_estimate_scale,
     updated_dictation_rewarm_extra_seconds,
 )
@@ -185,15 +197,21 @@ class LWhisDictation(rumps.App):
         )
         self._app_mode = app_mode_config(mode, app_dir=APP_RUNTIME_DIR)
         self._settings = self._load_settings()
+        self._settings_lock = threading.RLock()
         devices = self._query_devices(reason="startup")
         self._dictation_input_device = self._settings.get("dictation_input_device")
         self._dictation_input_index = self._initial_dictation_input_index(devices, self._settings)
         if self._dictation_input_device is None and self._dictation_input_index is not None and devices:
             self._dictation_input_device = input_identity(devices[self._dictation_input_index])
         self._dictation_model_key = self._initial_dictation_model_key(self._settings)
-        self._dictation_processing_stats = normalize_dictation_processing_stats(
-            self._settings.get(DICTATION_PROCESSING_STATS_SETTINGS_KEY)
-        )
+        legacy_stats = self._settings.get(DICTATION_PROCESSING_STATS_SETTINGS_KEY)
+        self._dictation_processing_stats = dictation_processing_stats_from_settings(self._settings)
+        if DICTATION_PROCESSED_REQUESTS_SETTINGS_KEY in self._settings:
+            self._processed_requests_total = normalized_processed_requests(
+                self._settings[DICTATION_PROCESSED_REQUESTS_SETTINGS_KEY]
+            )
+        else:
+            self._processed_requests_total = legacy_dictation_request_lower_bound(legacy_stats)
         self._audio_mode = self._initial_audio_mode(self._settings)
         self._dictation_debug_capture = dictation_debug_enabled_from_settings(self._settings)
         self._prompt_glossary_terms = normalize_glossary(
@@ -570,18 +588,20 @@ class LWhisDictation(rumps.App):
 
     def _save_settings(self):
         try:
-            payload = dict(self._settings)
-            payload["dictation_input_index"] = self._dictation_input_index
-            payload["dictation_input_device"] = getattr(self, "_dictation_input_device", None)
-            payload["dictation_model_key"] = self._dictation_model_key
-            payload["audio_mode"] = self._audio_mode
-            payload[DICTATION_DEBUG_SETTINGS_KEY] = self._dictation_debug_capture
-            if self._settings.get(DICTATION_DEBUG_USER_SET_SETTINGS_KEY):
-                payload[DICTATION_DEBUG_USER_SET_SETTINGS_KEY] = True
-            payload.update(dictation_processing_stats_to_settings(self._dictation_processing_stats))
-            payload["prompt_glossary_terms"] = list(self._prompt_glossary_terms)
-            self._settings = payload
-            save_app_settings(APP_SETTINGS_DIR, payload)
+            with self._settings_lock:
+                payload = dict(self._settings)
+                payload["dictation_input_index"] = self._dictation_input_index
+                payload["dictation_input_device"] = getattr(self, "_dictation_input_device", None)
+                payload["dictation_model_key"] = self._dictation_model_key
+                payload["audio_mode"] = self._audio_mode
+                payload[DICTATION_DEBUG_SETTINGS_KEY] = self._dictation_debug_capture
+                if self._settings.get(DICTATION_DEBUG_USER_SET_SETTINGS_KEY):
+                    payload[DICTATION_DEBUG_USER_SET_SETTINGS_KEY] = True
+                payload.update(dictation_processing_stats_to_settings(self._dictation_processing_stats))
+                payload[DICTATION_PROCESSED_REQUESTS_SETTINGS_KEY] = self._processed_requests_total
+                payload["prompt_glossary_terms"] = list(self._prompt_glossary_terms)
+                self._settings = payload
+                save_app_settings(APP_SETTINGS_DIR, payload)
         except Exception as exc:
             self._log(f"[dictation] settings save failed: {exc}")
             self._report_dictation_issue(
@@ -597,6 +617,9 @@ class LWhisDictation(rumps.App):
             self._retry_last_enabled = enabled
             self._retry_last_item.set_callback(self._on_retry_last_dictation if enabled else None)
 
+    def _processed_requests_title(self):
+        return f"Dictations pasted: {self._processed_requests_total:,}"
+
     def _make_menu_items(self, devices=None):
         devices = self._query_devices(reason="menu") if devices is None else devices
         identity = getattr(self, "_dictation_input_device", None)
@@ -608,8 +631,12 @@ class LWhisDictation(rumps.App):
         self._copy_last_enabled = bool(self._last_dictation_text)
         if not self._copy_last_enabled:
             self._copy_last_item.set_callback(None)
+        self._processed_requests_item = rumps.MenuItem(self._processed_requests_title())
+        self._processed_requests_item._menuitem.setEnabled_(False)
+        self._processed_requests_displayed = self._processed_requests_total
         items = [
             self._copy_last_item,
+            self._processed_requests_item,
             None,
             self._make_dictation_menu(input_devices, devices),
             rumps.MenuItem("⌨️ Shortcuts", callback=self._on_shortcuts_help),
@@ -810,6 +837,9 @@ class LWhisDictation(rumps.App):
     def _poll_feedback_state(self):
         self._refresh_readiness_menu()
         self._refresh_issue_menu()
+        if self._processed_requests_total != self._processed_requests_displayed:
+            self._processed_requests_item.title = self._processed_requests_title()
+            self._processed_requests_displayed = self._processed_requests_total
         copy_enabled = bool(self._last_dictation_text)
         if copy_enabled != self._copy_last_enabled:
             self._copy_last_item.set_callback(self._on_copy_last_dictation if copy_enabled else None)
@@ -1934,10 +1964,11 @@ class LWhisDictation(rumps.App):
             self._log(message)
             return False
 
-    def _current_processing_estimate_scale(self):
+    def _current_processing_estimate_scale(self, *, language_mode=None):
         return dictation_estimate_scale_for_model(
             self._dictation_processing_stats,
             self._dictation_model_key,
+            language_mode=language_mode,
         )
 
     def _current_rewarm_estimate(self):
@@ -1958,6 +1989,7 @@ class LWhisDictation(rumps.App):
         self,
         *,
         model_key,
+        language_mode,
         transcription_profile,
         audio_duration_seconds,
         base_processing_seconds,
@@ -1968,7 +2000,7 @@ class LWhisDictation(rumps.App):
     ):
         if transcription_profile != DICTATION_TRANSCRIBE_PROFILE_QUALITY:
             return
-        if rewarm_reason != "warm" or fallback_ran or error:
+        if rewarm_reason != "warm" or fallback_ran or error or actual_processing_seconds is None:
             return
         previous_stats = self._dictation_processing_stats
         previous_scale = self._hud_processing_estimate_scale
@@ -1978,14 +2010,17 @@ class LWhisDictation(rumps.App):
             audio_duration_seconds=audio_duration_seconds,
             expected_seconds=base_processing_seconds,
             elapsed_seconds=actual_processing_seconds,
+            language_mode=language_mode,
         )
-        self._hud_processing_estimate_scale = self._current_processing_estimate_scale()
+        self._hud_processing_estimate_scale = self._current_processing_estimate_scale(
+            language_mode=language_mode,
+        )
         if self._dictation_processing_stats != previous_stats:
-            model_stats = self._dictation_processing_stats.get(model_key, {})
-            self._save_settings()
+            stats_key = dictation_processing_stats_key(model_key, language_mode)
+            model_stats = self._dictation_processing_stats.get(stats_key, {})
             self._log(
                 "[dictation] processing estimate updated "
-                f"model={model_key} "
+                f"model={model_key} language_mode={language_mode} "
                 f"scale={previous_scale:.2f}->{self._hud_processing_estimate_scale:.2f} "
                 f"samples={int(model_stats.get('sample_count', 0))}"
             )
@@ -2079,6 +2114,7 @@ class LWhisDictation(rumps.App):
         def mark_processing():
             self._processing = True
             self._pending_state = "processing"
+            self._dictation_feedback.hide_processing()
 
         if not self._dictation_session.run_if_current(session_token, mark_processing):
             return
@@ -2154,6 +2190,9 @@ class LWhisDictation(rumps.App):
                     audio_metrics["audio_duration_seconds"]
                 ),
             )
+            self._hud_processing_estimate_scale = self._current_processing_estimate_scale(
+                language_mode=language_mode,
+            )
             rewarm_estimate = self._current_rewarm_estimate()
             rewarm_extra_seconds = rewarm_estimate.extra_seconds
             expected_without_rewarm_seconds = (
@@ -2166,12 +2205,6 @@ class LWhisDictation(rumps.App):
             complete_processing_hud = (
                 transcription_profile == DICTATION_TRANSCRIBE_PROFILE_QUALITY
             )
-            def show_preparing():
-                self._pending_state = "processing"
-                self._dictation_feedback.show_preparing()
-
-            if not self._dictation_session.run_if_current(session_token, show_preparing):
-                return
             beam_available = whisper_backend.beam_search_available()
             decode_label = dictation_decode_label(
                 beam_available=beam_available,
@@ -2269,8 +2302,6 @@ class LWhisDictation(rumps.App):
                     def show_running():
                         def update():
                             if self._active_dictation_asr_request == active:
-                                if second_attempt and not queue_was_shown:
-                                    return
                                 self._dictation_feedback.show_processing(
                                     expected_seconds=expected_processing_seconds,
                                     animated=complete_processing_hud and not second_attempt,
@@ -2286,6 +2317,10 @@ class LWhisDictation(rumps.App):
                     try:
                         queue_monitor = start_request_queue_monitor(
                             request.request_id, on_queued=show_queued, on_running=show_running,
+                            first_check_seconds=(
+                                SECOND_ATTEMPT_FIRST_STATUS_CHECK_SECONDS
+                                if second_attempt else FIRST_STATUS_CHECK_SECONDS
+                            ),
                         )
                     except Exception as exc:
                         self._log(f"[dictation] ASR queue status unavailable: {exc}")
@@ -2423,12 +2458,9 @@ class LWhisDictation(rumps.App):
                                 f"fallback_profile={fallback_profile}"
                             )
 
-                        def show_second_attempt():
-                            self._dictation_feedback.show_processing(
-                                second_attempt=True,
-                            )
-
-                        if not self._dictation_session.run_if_current(session_token, show_second_attempt):
+                        if not self._dictation_session.run_if_current(
+                            session_token, self._dictation_feedback.hide_processing,
+                        ):
                             return
                         (
                             fallback_result,
@@ -2582,14 +2614,24 @@ class LWhisDictation(rumps.App):
                     and expected_processing_seconds is not None
                 ):
                     processing_elapsed = time.monotonic() - processing_started_at
+                    observed_processing_seconds = observed_dictation_processing_seconds(
+                        result,
+                        route=asr.last_transcribe_route(),
+                        fallback_seconds=primary_asr_elapsed,
+                    )
+                    observed_label = (
+                        f"{observed_processing_seconds:.2f}s"
+                        if observed_processing_seconds is not None else "unavailable"
+                    )
                     previous_hud_scale = self._hud_processing_estimate_scale
                     rewarm_reason = rewarm_estimate.reason if rewarm_estimate else "warm"
                     self._update_processing_estimate_scale(
                         model_key=model_key,
+                        language_mode=language_mode,
                         transcription_profile=transcription_profile,
                         audio_duration_seconds=audio_metrics["audio_duration_seconds"],
                         base_processing_seconds=base_processing_seconds,
-                        actual_processing_seconds=processing_elapsed,
+                        actual_processing_seconds=observed_processing_seconds,
                         rewarm_reason=rewarm_reason,
                         fallback_ran=bool(fallback_metadata["fallback_ran"]),
                         error=error,
@@ -2615,6 +2657,7 @@ class LWhisDictation(rumps.App):
                         f"decode={decode_label} "
                         f"final_decode={final_decode_label} "
                         f"hud_expected={expected_processing_seconds:.2f}s "
+                        f"hud_observed={observed_label} "
                         f"hud_rewarm_extra={rewarm_extra_seconds:.2f}s "
                         f"hud_rewarm_reason={rewarm_reason} "
                         f"hud_scale={previous_hud_scale:.2f}->{self._hud_processing_estimate_scale:.2f} "
@@ -2670,6 +2713,9 @@ class LWhisDictation(rumps.App):
             self._dictation_session.finish_processing(
                 session_token, done=should_show_done, callback=finish_current,
             )
+            if kept:
+                self._processed_requests_total += 1
+                self._save_settings()
 
     def _finish_dictation_done(self, session_token):
         self._dictation_session.complete_done(

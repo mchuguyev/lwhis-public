@@ -4,6 +4,10 @@ Local macOS menu-bar dictation for Apple Silicon.
 
 Hold the right `Command` key, speak, release the key, and LWhis pastes the transcribed text into the active text field. Speech recognition runs locally with MLX Whisper. This repository also owns the local loopback ASR server used by the companion Live Transcriber repository.
 
+Speed from speech to pasted text is the primary product priority. UI feedback,
+diagnostics, and persistence must not add latency to recognition or insertion;
+any unavoidable latency trade-off requires an explicit decision.
+
 ## What Is In This Repository
 
 - Dictation menu-bar app: `app_dictation.py`, `dictation_app.py`
@@ -55,18 +59,26 @@ An ASR request already running may finish in the background; its result is ignor
 During dictation, LWhis can duck or mute system audio. This is configurable from the menu.
 
 **Copy Last Dictation** copies the latest recognized text, including after an app
-restart. **Settings** contains the input, model, audio, and diagnostic controls.
+restart. The disabled line below it counts dictations that posted a paste
+shortcut, including short and long recordings. It starts at zero on a new
+installation and survives restarts. Older installations retain their historical
+sample count as a starting value, which may omit earlier dictations.
+**Settings** contains the input, model, audio, and diagnostic controls.
 You can change the focused text field while recognition is running; insertion
 uses the field active when the text is ready. Longer dictations retain the
 animated estimated progress HUD, which never delays insertion.
-While the ASR request status is unknown, Dictation shows a static
-`Preparing...` HUD without a progress bar. It changes to `Queuing...` or
-`Transcribing...` when the server reports the actual phase.
+After listening, the HUD stays hidden until the server reports `Queuing...` or
+`Transcribing...`. The recognition progress estimate learns separately for the
+English and English/Russian modes from server processing time, excluding queue
+wait and paste time.
 If the shared ASR server reports a request queued, Dictation shows a static
 `Queuing...` HUD until recognition starts. Queue-status checks
 run in the background and never delay the paste.
 After a queued short request starts recognition, its static `Transcribing...`
 HUD remains visible until the result is ready.
+On a second decode pass, Dictation leaves the HUD hidden until the request is
+queued or running. Its status check starts after 250 ms in the background; a
+faster result pastes immediately without waiting for that check or a HUD blink.
 
 Short utterances use the fast decode first. If its result fails the existing
 quality filters, speech-supported audio (including subsecond replies) gets one

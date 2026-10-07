@@ -21,6 +21,9 @@ class DictationIssueTests(unittest.TestCase):
         app._dictation_capture_generation = 1
         app._last_dictation_text = ""
         app._copy_last_enabled = False
+        app._processed_requests_total = 0
+        app._processed_requests_displayed = 0
+        app._processed_requests_item = Mock()
         app._dictation_feedback.show_error = Mock()
         app._refresh_readiness_menu = Mock()
         app._issue_menu = MenuItem("Last Issue")
