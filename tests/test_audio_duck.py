@@ -45,7 +45,7 @@ class AudioDuckTests(unittest.TestCase):
     def test_failed_restore_retains_original_for_retry_and_blocks_reduck(self):
         with tempfile.TemporaryDirectory() as directory:
             state_path = Path(directory) / "volume.json"
-            run = FakeRun(["80", "", OSError("temporary failure"), ""])
+            run = FakeRun(["80", "", OSError("temporary failure"), "", "80"])
             ducker = AudioDucker(controller=VolumeController(run=run), state_path=state_path)
             self.assertTrue(ducker.begin(AUDIO_MODE_DUCK))
             self.assertFalse(ducker.restore())
@@ -54,18 +54,20 @@ class AudioDuckTests(unittest.TestCase):
             self.assertEqual(len(run.commands), 3)
             self.assertTrue(ducker.restore())
             self.assertFalse(state_path.exists())
-            self.assertEqual(run.commands[-1][-1], "set volume output volume 80")
+            self.assertEqual(run.commands[-2][-1], "set volume output volume 80")
+            self.assertEqual(run.commands[-1][-1], "output volume of (get volume settings)")
             self.assertFalse(ducker.restore())
 
     def test_timed_out_duck_setter_keeps_recovery_state(self):
         with tempfile.TemporaryDirectory() as directory:
             state_path = Path(directory) / "volume.json"
-            run = FakeRun(["80", subprocess.TimeoutExpired("osascript", 2), ""])
+            run = FakeRun(["80", subprocess.TimeoutExpired("osascript", 2), "", "80"])
             ducker = AudioDucker(controller=VolumeController(run=run), state_path=state_path)
             self.assertFalse(ducker.begin(AUDIO_MODE_DUCK))
             self.assertTrue(state_path.exists())
             self.assertTrue(ducker.restore())
-            self.assertEqual(run.commands[-1][-1], "set volume output volume 80")
+            self.assertEqual(run.commands[-2][-1], "set volume output volume 80")
+            self.assertEqual(run.commands[-1][-1], "output volume of (get volume settings)")
             self.assertFalse(state_path.exists())
 
     def test_failed_startup_restore_cannot_overwrite_saved_volume(self):
@@ -74,13 +76,14 @@ class AudioDuckTests(unittest.TestCase):
             first = AudioDucker(controller=VolumeController(run=FakeRun(["80", ""])),
                                 state_path=state_path)
             self.assertTrue(first.begin(AUDIO_MODE_DUCK))
-            run = FakeRun([OSError("temporary failure"), ""])
+            run = FakeRun([OSError("temporary failure"), "", "80"])
             next_app = AudioDucker(controller=VolumeController(run=run), state_path=state_path)
             self.assertFalse(next_app.restore_pending_state())
             self.assertFalse(next_app.begin(AUDIO_MODE_DUCK))
             self.assertEqual(json.loads(state_path.read_text())["original_volume"], 80)
             self.assertTrue(next_app.restore())
-            self.assertEqual(run.commands[-1][-1], "set volume output volume 80")
+            self.assertEqual(run.commands[-2][-1], "set volume output volume 80")
+            self.assertEqual(run.commands[-1][-1], "output volume of (get volume settings)")
 
     def test_music_automation_denial_is_volume_unavailable(self):
         denied = subprocess.CalledProcessError(
@@ -123,7 +126,7 @@ class AudioDuckTests(unittest.TestCase):
         self.assertTrue(any("duck failed" in message for message in messages))
 
     def test_duck_falls_back_to_music_volume_by_default_when_system_volume_is_missing(self):
-        run = FakeRun(["missing value\n", "81\n", "", ""])
+        run = FakeRun(["missing value\n", "81\n", "", "", "81\n"])
         ducker = AudioDucker(controller=VolumeController(run=run), log=lambda _: None)
 
         self.assertTrue(ducker.begin(AUDIO_MODE_DUCK))
@@ -136,8 +139,23 @@ class AudioDuckTests(unittest.TestCase):
                 ["osascript", "-e", 'tell application "Music" to get sound volume'],
                 ["osascript", "-e", 'tell application "Music" to set sound volume to 40'],
                 ["osascript", "-e", 'tell application "Music" to set sound volume to 81'],
+                ["osascript", "-e", 'tell application "Music" to get sound volume'],
             ],
         )
+
+    def test_restore_keeps_recovery_state_when_music_ignores_successful_set(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "volume.json"
+            run = FakeRun(["missing value\n", "80\n", "", "", "40\n", "", "80\n"])
+            ducker = AudioDucker(controller=VolumeController(run=run), state_path=state_path)
+
+            self.assertTrue(ducker.begin(AUDIO_MODE_DUCK))
+            self.assertFalse(ducker.restore())
+            self.assertTrue(ducker.has_pending_restore)
+            self.assertEqual(json.loads(state_path.read_text())["original_volume"], 80)
+            self.assertTrue(ducker.restore())
+            self.assertFalse(ducker.has_pending_restore)
+            self.assertFalse(state_path.exists())
 
     def test_mute_falls_back_to_music_volume_by_default_when_system_volume_is_missing(self):
         run = FakeRun(["missing value\n", "81\n"])

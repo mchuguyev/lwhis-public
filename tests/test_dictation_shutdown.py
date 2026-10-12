@@ -61,6 +61,51 @@ class DictationAudioConcurrencyTests(unittest.TestCase):
         self.assertFalse(thread.is_alive())
         ducker.restore.assert_not_called()
 
+    def test_failed_restore_retries_after_feedback_callback(self):
+        events = []
+        retried = threading.Event()
+
+        def restore():
+            events.append("restore")
+            if events.count("restore") == 1:
+                return False
+            retried.set()
+            return True
+
+        ducker = SimpleNamespace(restore=restore, has_pending_restore=True)
+        app = self.make_app(ducker)
+        app._recording = False
+        scope = {
+            "threading": threading, "time": time,
+            "AUDIO_DUCK_RESTORE_RETRY_DELAYS_SECONDS": (0,),
+        }
+        app._retry_audio_duck_restore_async = MethodType(
+            app_method("_retry_audio_duck_restore_async", scope), app
+        )
+        thread = app_method("_restore_audio_duck_async", scope)(
+            app, on_restored=lambda restored: events.append(("callback", restored))
+        )
+        thread.join(2)
+        self.assertTrue(retried.wait(2))
+        self.assertEqual(events, ["restore", ("callback", False), "restore"])
+
+    def test_restore_retry_stops_when_new_capture_starts(self):
+        ducker = SimpleNamespace(restore=Mock(return_value=True), has_pending_restore=True)
+        app = self.make_app(ducker)
+        app._recording = False
+        scope = {
+            "threading": threading, "time": time,
+            "AUDIO_DUCK_RESTORE_RETRY_DELAYS_SECONDS": (0,),
+        }
+        with app._audio_duck_io_lock:
+            thread = app_method("_retry_audio_duck_restore_async", scope)(app, 0)
+            with app._audio_duck_lock:
+                app._audio_duck_generation += 1
+            app._recording = True
+        thread.join(2)
+        self.assertFalse(thread.is_alive())
+        ducker.restore.assert_not_called()
+
 
 class DictationShutdownTests(unittest.TestCase):
     def make_app(self, worker=None):

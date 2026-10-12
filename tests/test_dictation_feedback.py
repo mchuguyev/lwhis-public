@@ -40,6 +40,24 @@ from dictation_language import DICTATION_LANGUAGE_ENGLISH, DICTATION_LANGUAGE_EN
 
 
 class DictationFeedbackTests(unittest.TestCase):
+    def test_visible_error_hud_is_logged_with_full_message(self):
+        messages = []
+        feedback = DictationFeedback(log=messages.append)
+        feedback._show_hud = Mock(return_value=True)
+        with patch("dictation_feedback.on_main_thread", side_effect=lambda action: action()):
+            feedback.show_error("Timed out", "Paste completed.\nCheck the response.")
+        self.assertTrue(any("title='Timed out'" in message and
+                            "detail='Paste completed.\\nCheck the response.'" in message
+                            for message in messages))
+
+    def test_hidden_error_hud_is_not_logged_as_visible(self):
+        messages = []
+        feedback = DictationFeedback(log=messages.append)
+        feedback._show_hud = Mock(return_value=False)
+        with patch("dictation_feedback.on_main_thread", side_effect=lambda action: action()):
+            feedback.show_error("Timed out", "No panel")
+        self.assertFalse(any("[user_notice]" in message for message in messages))
+
     def test_queuing_hud_is_static_and_has_no_progress_fill(self):
         feedback = DictationFeedback()
         feedback._show_hud = Mock(return_value=True)

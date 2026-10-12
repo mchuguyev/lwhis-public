@@ -6,6 +6,7 @@ import time
 
 from appkit_ui import on_main_thread
 from dictation_language import DICTATION_LANGUAGE_ENGLISH, dictation_language_flag
+from lwhis_common.user_notice import visible_notice_log_line
 
 
 HUD_WIDTH = 188.0
@@ -747,6 +748,8 @@ class DictationFeedback:
             error_detail=error_detail,
             request_started_at=request_started_at,
         )
+        if shown and state == HUD_STATE_ERROR:
+            self._note(visible_notice_log_line("dictation_hud", error_title, error_detail))
         if state == HUD_STATE_SECOND_ATTEMPT:
             if shown:
                 self._second_attempt_displayed(generation)

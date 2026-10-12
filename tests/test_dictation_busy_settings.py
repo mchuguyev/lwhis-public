@@ -10,6 +10,21 @@ from tests.test_dictation_session import app_method
 
 
 class DictationBusySettingsTests(unittest.TestCase):
+    def test_global_escape_monitor_never_returns_a_value(self):
+        app = SimpleNamespace(_on_escape_key=Mock(return_value=True))
+        monitors = []
+        event_api = SimpleNamespace(
+            addGlobalMonitorForEventsMatchingMask_handler_=lambda mask, handler: monitors.append(handler),
+            addLocalMonitorForEventsMatchingMask_handler_=Mock(),
+        )
+        with patch.dict(sys.modules, {"AppKit": SimpleNamespace(NSEvent=event_api)}):
+            app_method("_setup_key_monitor", {
+                "OPTION_KEY_CODES": (58, 61), "RIGHT_COMMAND_KEY_CODE": 54,
+            })(app)
+        event = SimpleNamespace(keyCode=lambda: 53)
+        self.assertIsNone(monitors[1](event))
+        app._on_escape_key.assert_called_once_with(event)
+
     def test_press_while_processing_cancels_old_session_and_schedules_capture(self):
         for processing_flag in (False, True):
             session = DictationSessionController()

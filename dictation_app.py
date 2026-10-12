@@ -86,6 +86,7 @@ from dictation_help import show_dictation_shortcuts_help
 from dictation_issues import issue_hud_message, issue_menu_lines, unrecognized_dictation_detail
 from dictation_readiness import READINESS_KEYS, collect_readiness, readiness_details
 from lwhis_common.runtime_identity import capture_runtime_identity
+from lwhis_common.user_notice import visible_notice_log_line
 from dictation_processing_estimate import (
     DICTATION_PROCESSING_STATS_SETTINGS_KEY,
     DICTATION_REWARM_EXTRA_DEFAULT_SECONDS,
@@ -184,6 +185,7 @@ DICTATION_CAPTURE_WORKER_STOP_TIMEOUT_SECONDS = 2.0
 DICTATION_CAPTURE_WORKER_TERMINATE_TIMEOUT_SECONDS = 0.5
 RESTART_QUIT_DELAY_SECONDS = 1.0
 AUDIO_DEVICE_QUERY_TIMEOUT_SECONDS = 2.0
+AUDIO_DUCK_RESTORE_RETRY_DELAYS_SECONDS = (0.5, 2.0, 5.0, 15.0)
 DICTATION_ERROR_HUD_SECONDS = 8.0 / 3.0
 DICTATION_SHORT_TRANSCRIBING_UNTIL_PASTE = True
 DICTATION_SHORT_TRANSCRIBING_AUTO_HIDE_SECONDS = 0.5
@@ -511,12 +513,44 @@ class LWhisDictation(rumps.App):
                 restored=restored,
                 stale=stale,
             )
-            if on_restored is not None:
-                on_restored(restored)
+            try:
+                if on_restored is not None:
+                    on_restored(restored)
+            finally:
+                if not stale and not restored and self._audio_ducker.has_pending_restore:
+                    self._retry_audio_duck_restore_async(generation)
 
         thread = threading.Thread(
             target=run_restore,
             name="lwhis-audio-duck-restore",
+            daemon=True,
+        )
+        thread.start()
+        return thread
+
+    def _retry_audio_duck_restore_async(self, generation):
+        def run_retry():
+            for attempt, delay in enumerate(AUDIO_DUCK_RESTORE_RETRY_DELAYS_SECONDS, start=1):
+                time.sleep(delay)
+                with self._audio_duck_io_lock:
+                    with self._audio_duck_lock:
+                        if generation != self._audio_duck_generation or self._recording:
+                            return
+                    if not self._audio_ducker.has_pending_restore:
+                        return
+                    restored = bool(self._audio_ducker.restore())
+                self._log_startup_event(
+                    "audio duck restore retry completed",
+                    attempt=attempt,
+                    restored=restored,
+                )
+                if restored:
+                    return
+            self._log("[audio] volume restore still pending after background retries")
+
+        thread = threading.Thread(
+            target=run_retry,
+            name="lwhis-audio-duck-restore-retry",
             daemon=True,
         )
         thread.start()
@@ -573,6 +607,7 @@ class LWhisDictation(rumps.App):
             settings_opened=bool(opened),
         )
         try:
+            self._log(visible_notice_log_line("alert", alert["title"], alert["message"]))
             rumps.alert(alert["title"], alert["message"], ok=alert["ok"])
         except Exception:
             pass
@@ -582,6 +617,7 @@ class LWhisDictation(rumps.App):
             self._app_locks = acquire_lock_files(self._app_mode.lock_files)
         except AppLockError as exc:
             self._log(f"[dictation] lock acquire failed: {exc}")
+            self._log(visible_notice_log_line("alert", "LWhis is already running."))
             rumps.alert("LWhis is already running.")
             raise SystemExit(1)
 
@@ -1105,9 +1141,12 @@ class LWhisDictation(rumps.App):
                 else:
                     self._dictation_hotkey_started_at = None
 
+        def observe_escape(event):
+            self._on_escape_key(event)
+
         NSEvent.addGlobalMonitorForEventsMatchingMask_handler_(NSFlagsChangedMask, handler)
         NSEvent.addGlobalMonitorForEventsMatchingMask_handler_(
-            NSKeyDownMask, self._on_escape_key,
+            NSKeyDownMask, observe_escape,
         )
         NSEvent.addLocalMonitorForEventsMatchingMask_handler_(
             NSKeyDownMask, lambda event: None if self._on_escape_key(event) else event,

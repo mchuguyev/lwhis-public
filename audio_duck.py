@@ -134,6 +134,11 @@ class VolumeController:
         self._active_target = None
         raise VolumeUnavailable("; ".join(errors))
 
+    def get_active_volume(self):
+        if self._active_target is None:
+            raise VolumeUnavailable("no active volume target")
+        return self._active_target.get_volume()
+
 
 class AudioDucker:
     def __init__(self, controller=None, *, state_path=None, log=None):
@@ -143,6 +148,10 @@ class AudioDucker:
         self._original_volume = None
         self._target_volume = None
         self._mode = AUDIO_MODE_OFF
+
+    @property
+    def has_pending_restore(self):
+        return self._original_volume is not None
 
     def begin(self, mode):
         if mode not in AUDIO_MODES:
@@ -177,6 +186,11 @@ class AudioDucker:
         original = self._original_volume
         try:
             self._controller.set_volume(original)
+            actual = self._controller.get_active_volume()
+            if actual != original:
+                raise VolumeUnavailable(
+                    f"volume remains at {actual} instead of {original}"
+                )
             self._delete_state()
             self._original_volume = None
             self._target_volume = None

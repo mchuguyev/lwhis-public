@@ -62,6 +62,14 @@ Built .../LWhis Dictation.app/Contents/MacOS/LWhis Dictation (app_dictation.py)
 /usr/bin/open -W -g -j "LWhis Dictation.app"
 ```
 
+To launch Dictation automatically at macOS login after building the app, run:
+
+```bash
+./venv/bin/python scripts/install_login_agents.py
+```
+
+This installs the Dictation login agent only. It does not configure other apps.
+
 ## Distribution Model
 
 Use the source-first flow for now:
