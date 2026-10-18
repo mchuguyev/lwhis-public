@@ -4,35 +4,47 @@ This guide is for a coding agent helping a human set up LWhis Dictation on a new
 
 ## Rules
 
-- Do not ask for secrets unless a command clearly needs them.
+- Normal setup needs no GitHub or Hugging Face account, `HF_TOKEN`, or API key. The supported Turbo and Large V3 models are public downloads.
+- Use the provided extracted source folder or clone. Do not clone a duplicate, require `.git`, or run `git init` on a current ZIP.
+- Read [SETUP.md](SETUP.md) for prerequisites, public download links, and the older-ZIP workaround.
 - Do not automate macOS privacy approval. Pause and ask the human to grant permissions.
+- Do not install Homebrew/system software or run privileged commands without the human's approval. Do not disable macOS security checks.
 - Keep generated app bundles, logs, settings, WAV files, and debug captures out of git.
 - If you touch shared ASR contract files, run `venv/bin/python tools/check_shared_drift.py`.
 
 ## Checklist
 
-1. Prefer the one-command setup:
+1. Put the source folder in a permanent location before building. Do not leave
+it in a temporary extraction folder; the app depends on its source and `venv`.
+From that folder, run the non-mutating prerequisite check:
 
 ```bash
-scripts/setup_local_app.sh
+./scripts/setup_local_app.sh --check
 ```
 
-Expected: bootstrap, tests, app build, public audit, and app launch all complete.
-Pause for the human only when macOS asks for privacy permissions.
+Expected: native Apple Silicon, framework Python 3.12 with headers, and Xcode
+Command Line Tools. No downloads or build occur. For missing tools, ask the human
+to complete `xcode-select --install`, install Homebrew from its official site if
+needed, and run `brew install python@3.12`. Rerun the check afterward.
+The scripts discover standard Python locations even with Finder's limited PATH.
+For a custom location, pass `PYTHON_BIN=/absolute/path/to/python3.12`.
 
-If the one-command setup fails, continue with the individual checks below.
-
-2. Check platform:
+2. Prefer the one-command setup with tests enabled:
 
 ```bash
-uname -m
-python3.12 --version
-xcode-select -p
+./scripts/setup_local_app.sh
 ```
 
-Expected: Apple Silicon architecture, Python 3.12, and installed Xcode Command
-Line Tools. If `xcode-select -p` fails, ask the human to run
-`xcode-select --install`.
+Expected: bootstrap, tests, app build, source audit, and app launch all complete
+without Git metadata. The human may alternatively double-click `Install.command`.
+Before updating an existing installation, ask the human to quit Dictation and
+Live and stop their ASR server. Do not kill active recordings to force an update.
+
+Pause for macOS privacy permissions when required. Do not skip failed tests just
+to finish installation. The companion Live checkout is optional; its absence
+does not require downloading another repository.
+
+If the one-command setup fails, use the individual steps below for diagnosis.
 
 3. Bootstrap:
 
@@ -88,15 +100,20 @@ files.
 
 ## Handoff Notes
 
-The current distribution decision is source-first: build the app locally from
-tracked source assets. Do not create a DMG or installer unless a separate task
-explicitly asks for it.
+The distribution is source-first: build locally from the ZIP or cloned source.
+`Install.command` only launches the setup script. Do not create a DMG or portable
+app bundle unless a separate task explicitly asks for it. Do not remove or move
+the source folder or `venv` after setup.
 
 Use `scripts/setup_local_app.sh --no-launch` when you need to verify setup in an
 automation context without opening the app.
 
 If dictation records but does not paste, open System Settings and grant Accessibility to LWhis Dictation, then restart the app.
 
-If the model takes a long time on first use, wait for model download or cache warmup.
+The first use downloads the selected model; it is not bundled in the ZIP. Allow
+internet access and wait for this download or cache warmup before testing. Later
+recognition runs locally, and another uncached model requires another download.
 
-If another app already owns the ASR server port, stop the stale `asr_server` process and retry.
+If another app already owns the ASR server port, check whether it is a compatible
+shared server in use by Live. Do not stop a busy server. Ask the human before
+restarting an incompatible or stale server.

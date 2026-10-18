@@ -2,8 +2,18 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PYTHON_BIN="${PYTHON_BIN:-python3.12}"
 COMMON_ROOT="${LWHIS_COMMON_ROOT:-$ROOT}"
+CHECK_ONLY=0
+
+case "${1:-}" in
+  --check) CHECK_ONLY=1 ;;
+  "") ;;
+  *) echo "Usage: scripts/bootstrap_macos.sh [--check]" >&2; exit 2 ;;
+esac
+if [[ $# -gt 1 ]]; then
+  echo "Usage: scripts/bootstrap_macos.sh [--check]" >&2
+  exit 2
+fi
 
 cd "$ROOT"
 
@@ -17,43 +27,49 @@ if [[ "$(uname -m)" != "arm64" ]]; then
   exit 1
 fi
 
-if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
-  cat >&2 <<TXT
-Python 3.12 was not found as "$PYTHON_BIN".
-
-Install Python 3.12 first, then rerun this script.
-You can also pass PYTHON_BIN=/path/to/python3.12 if it is installed elsewhere.
-TXT
-  exit 1
-fi
-
-if ! "$PYTHON_BIN" - <<'PY'
-import sys
-
-raise SystemExit(0 if sys.version_info[:2] == (3, 12) else 1)
-PY
-then
-  actual="$("$PYTHON_BIN" --version 2>&1 || true)"
-  echo "Expected Python 3.12, got: $actual" >&2
-  exit 1
-fi
-
-if ! xcode-select -p >/dev/null 2>&1; then
+if ! xcode-select -p >/dev/null 2>&1 || ! xcrun --find clang >/dev/null 2>&1; then
   cat >&2 <<'TXT'
 Xcode Command Line Tools are required for the native launcher build.
 
 Run:
   xcode-select --install
 
-Then rerun scripts/bootstrap_macos.sh.
+Wait for installation to finish, then rerun Install.command or scripts/setup_local_app.sh.
 TXT
   exit 1
 fi
+
+PYTHON_BIN="$("$ROOT/scripts/python312.sh")"
+"$PYTHON_BIN" - <<'PY'
+from pathlib import Path
+import platform
+import sys
+import sysconfig
+
+if platform.machine() != "arm64":
+    raise SystemExit("Python must run natively on Apple Silicon, not under Rosetta.")
+if not (Path(sys.base_prefix) / "Python").is_file() or not (Path(sysconfig.get_path("include")) / "Python.h").is_file():
+    raise SystemExit("A framework build of Python 3.12 with headers is required. Use: brew install python@3.12")
+PY
 
 if [[ ! -f "$COMMON_ROOT/lwhis_common/asr_audio_filter.py" ]]; then
   echo "Missing shared package: $COMMON_ROOT" >&2
   echo "Place lwhis_common in this Dictation/ASR server repo, or set LWHIS_COMMON_ROOT." >&2
   exit 1
+fi
+
+if [[ -d venv ]]; then
+  if ! venv/bin/python -c 'import platform, sys; raise SystemExit(sys.version_info[:2] != (3, 12) or platform.machine() != "arm64")' >/dev/null 2>&1; then
+    echo "Existing venv is not a working native Python 3.12 environment." >&2
+    echo "Quit LWhis apps and ASR, move venv aside, then rerun setup to rebuild it." >&2
+    exit 1
+  fi
+fi
+
+echo "Prerequisites: OK ($PYTHON_BIN)"
+if [[ "$CHECK_ONLY" -eq 1 ]]; then
+  echo "Check only: no downloads, environment changes, build, or launch."
+  exit 0
 fi
 
 if [[ ! -d venv ]]; then

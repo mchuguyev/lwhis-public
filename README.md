@@ -22,24 +22,36 @@ Live Transcriber work lives in the sibling repository `../lwhis-live`.
 ## Requirements
 
 - macOS on Apple Silicon
-- Python 3.12
+- Native Python 3.12 (Homebrew recommended)
 - Xcode Command Line Tools for `clang` and `codesign`
 - Microphone permission
 - Accessibility permission for paste automation
 
 ## Quickstart
 
+No GitHub account, Hugging Face token, or paid API key is required.
+
+1. Install the [prerequisites](docs/SETUP.md#prerequisites) once: Python 3.12 and Xcode Command Line Tools.
+2. [Download the public source ZIP](https://github.com/mchuguyev/lwhis-public/archive/refs/heads/main.zip), extract it, and move the folder to a permanent location, for example `~/Applications/lwhis-public-main`.
+3. Double-click `Install.command` inside that folder. It installs dependencies, runs tests, builds the app, checks the source, and launches Dictation.
+
+Alternatively, open Terminal in the extracted folder and run:
+
 ```bash
-git clone <repo-url> lwhis
-cd lwhis
-scripts/setup_local_app.sh
+./scripts/setup_local_app.sh
 ```
+
+The ZIP works directly: no `git init`, clone, or separate Git installation is
+needed. For a Git workflow, clone `https://github.com/mchuguyev/lwhis-public.git`
+and run the same script. Check prerequisites without installing anything with
+`./scripts/setup_local_app.sh --check`.
 
 After launch, grant Microphone permission when macOS asks. If text is not pasted into the active app, grant Accessibility permission to LWhis Dictation in System Settings and restart the app.
 
-The repository is distributed source-first: friends clone it, run the setup
-scripts, and build their own local app bundle. A DMG or installer is intentionally
-deferred until the source-first flow proves too manual.
+The first use downloads the selected public model; allow internet access and
+time for this download. Recognition then runs locally. Keep the source folder
+and `venv` in place: the generated app is not a standalone portable bundle.
+For an agent-assisted installation, start with [docs/AGENT_SETUP.md](docs/AGENT_SETUP.md).
 
 ## Usage
 
@@ -168,7 +180,12 @@ scripts/run_tests.sh
 scripts/audit_public_repo.sh
 ```
 
-The audit checks for generated bundles, local runtime files, private paths, token-like strings, and non-English tracked text.
+The audit checks publishable source for local runtime files, private paths,
+token-like strings, and Cyrillic text. In Git it scans tracked and nonignored
+new files and rejects tracked build output. Without `.git` it scans the extracted
+source, excluding generated environments, bundles, and caches. It does not
+require Git for ZIP installs. Only share a fresh source archive, not your
+installed working folder, which may contain local data and build output.
 
 ## Documentation
 

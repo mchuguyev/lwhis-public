@@ -6,10 +6,14 @@ cd "$ROOT"
 
 RUN_TESTS=1
 LAUNCH_APP=1
+CHECK_ONLY=0
 
 usage() {
   cat <<'TXT'
-Usage: scripts/setup_local_app.sh [--skip-tests] [--no-launch]
+Usage: scripts/setup_local_app.sh [--check] [--skip-tests] [--no-launch]
+
+Works from a Git checkout or an extracted source ZIP; no git init is needed.
+--check validates local prerequisites without downloads, build, or launch.
 
 Build a local source-first LWhis Dictation app:
   1. bootstrap Python environment;
@@ -24,6 +28,9 @@ TXT
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --check)
+      CHECK_ONLY=1
+      ;;
     --skip-tests)
       RUN_TESTS=0
       ;;
@@ -42,6 +49,10 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+
+if [[ "$CHECK_ONLY" -eq 1 ]]; then
+  exec scripts/bootstrap_macos.sh --check
+fi
 
 step() {
   printf '\n==> %s\n' "$1"
