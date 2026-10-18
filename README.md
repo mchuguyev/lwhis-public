@@ -29,10 +29,11 @@ Live Transcriber work lives in the sibling repository `../lwhis-live`.
 
 ## Quickstart
 
-No GitHub account, Hugging Face token, or paid API key is required.
+Installing from a supplied source ZIP needs no GitHub account, Hugging Face
+token, or paid API key.
 
 1. Install the [prerequisites](docs/SETUP.md#prerequisites) once: Python 3.12 and Xcode Command Line Tools.
-2. [Download the public source ZIP](https://github.com/mchuguyev/lwhis-public/archive/refs/heads/main.zip), extract it, and move the folder to a permanent location, for example `~/Applications/lwhis-public-main`.
+2. Get the source ZIP from the repository owner, or [download it with repository access](https://github.com/mchuguyev/lwhis-public/archive/refs/heads/main.zip). Extract it and move the folder to a permanent location, for example `~/Applications/lwhis-public-main`.
 3. Double-click `Install.command` inside that folder. It installs dependencies, runs tests, builds the app, checks the source, and launches Dictation.
 
 Alternatively, open Terminal in the extracted folder and run:
@@ -43,7 +44,10 @@ Alternatively, open Terminal in the extracted folder and run:
 
 The ZIP works directly: no `git init`, clone, or separate Git installation is
 needed. For a Git workflow, clone `https://github.com/mchuguyev/lwhis-public.git`
-and run the same script. Check prerequisites without installing anything with
+with repository access and run the same script. The `lwhis-public` name does not
+guarantee anonymous access: a private repository returns 404 to visitors without
+access. Its owner can share the downloaded source ZIP instead.
+Check prerequisites without installing anything with
 `./scripts/setup_local_app.sh --check`.
 
 After launch, grant Microphone permission when macOS asks. If text is not pasted into the active app, grant Accessibility permission to LWhis Dictation in System Settings and restart the app.

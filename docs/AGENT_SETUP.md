@@ -4,9 +4,9 @@ This guide is for a coding agent helping a human set up LWhis Dictation on a new
 
 ## Rules
 
-- Normal setup needs no GitHub or Hugging Face account, `HF_TOKEN`, or API key. The supported Turbo and Large V3 models are public downloads.
+- Setup from a supplied source ZIP needs no GitHub or Hugging Face account, `HF_TOKEN`, or API key. The supported Turbo and Large V3 models are public downloads.
 - Use the provided extracted source folder or clone. Do not clone a duplicate, require `.git`, or run `git init` on a current ZIP.
-- Read [SETUP.md](SETUP.md) for prerequisites, public download links, and the older-ZIP workaround.
+- Read [SETUP.md](SETUP.md) for prerequisites, source download access, and the older-ZIP workaround. If the snapshot repository is private, ask its owner to supply the source ZIP; do not require the recipient to create an account or change repository visibility.
 - Do not automate macOS privacy approval. Pause and ask the human to grant permissions.
 - Do not install Homebrew/system software or run privileged commands without the human's approval. Do not disable macOS security checks.
 - Keep generated app bundles, logs, settings, WAV files, and debug captures out of git.

@@ -31,8 +31,13 @@ prerequisites; it does not silently install system software or use `sudo`.
 
 ## Accounts And Downloads
 
-No GitHub account is needed for the public ZIP or public clone. No Hugging Face
-account, token, API key, or paid subscription is required for the public
+Installing a source ZIP supplied by the owner needs no GitHub account. Downloading
+or cloning from GitHub requires repository access if the repository is private;
+the name `lwhis-public` alone does not mean it is anonymously accessible. A 404
+can mean missing access, not a broken installer. The owner can use GitHub's
+**Code > Download ZIP** and share that archive unchanged with the recipient.
+
+No Hugging Face account, token, API key, or paid subscription is required for the public
 [Turbo](https://huggingface.co/mlx-community/whisper-large-v3-turbo) and
 [Large V3](https://huggingface.co/mlx-community/whisper-large-v3-mlx) models.
 Leave `HF_TOKEN` unset for normal installation.
@@ -45,12 +50,12 @@ The companion Live app is optional; this repository already includes the shared
 
 ## Get The Source
 
-1. [Download the latest public ZIP](https://github.com/mchuguyev/lwhis-public/archive/refs/heads/main.zip) and extract it.
+1. Get the latest source ZIP from the owner, or [download it with repository access](https://github.com/mchuguyev/lwhis-public/archive/refs/heads/main.zip), and extract it.
 2. Move the extracted folder out of Downloads to a permanent location, such as `~/Applications/lwhis-public-main`, before installation.
 3. Double-click `Install.command` inside the folder, or run the Terminal command below.
 
 No `git init` or separate Git install is needed for a current source ZIP. Git
-cloning is optional:
+cloning is optional and requires repository access:
 
 ```bash
 git clone https://github.com/mchuguyev/lwhis-public.git lwhis
