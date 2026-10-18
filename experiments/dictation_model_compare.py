@@ -129,7 +129,7 @@ def audio_file_case(path):
 
 
 def normalize_words(text):
-    return re.findall(r"[a-z0-9]+(?:'[a-z0-9]+)?", str(text or "").lower())
+    return re.findall(r"[^\W_]+(?:['\u2019][^\W_]+)*", str(text or "").casefold())
 
 
 def word_error_rate(reference, hypothesis):

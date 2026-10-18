@@ -50,6 +50,8 @@ def build_initial_prompt(terms, *, prompt_style=None):
     ]
     if not clean:
         return None
+    if prompt_style == "sentence_terms":
+        return ". ".join(term.rstrip(".") for term in clean) + "."
     if prompt_style == "terms":
         return ", ".join(clean)
     return f"Use these domain terms when appropriate: {', '.join(clean)}."

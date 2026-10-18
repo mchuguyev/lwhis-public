@@ -9,6 +9,13 @@ trade-off explicitly before accepting it. The HUD must never hold the paste.
 Set `DICTATION_SHORT_TRANSCRIBING_UNTIL_PASTE` in `dictation_app.py` to `False`
 to restore the former 0.5-second short `Transcribing` auto-hide behavior.
 
+The user-approved Dictation punctuation trial uses `DICTATION_MIXED_PROMPT_STYLE`
+in `dictation_app.py`: `sentence_terms` formats the mixed-language glossary as
+`AWS. GCP.`; `terms` restores `AWS, GCP`. English-only and Live prompts intentionally
+remain unchanged pending validation. This changes the first-pass prompt, not the
+number of ASR attempts. On one 98.7-second recording, the trial averaged 2.5 seconds
+slower than the comma-list prompt across two runs; this is not a general benchmark.
+
 ## Repository Boundary
 
 This repository owns:

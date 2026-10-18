@@ -189,6 +189,8 @@ AUDIO_DUCK_RESTORE_RETRY_DELAYS_SECONDS = (0.5, 2.0, 5.0, 15.0)
 DICTATION_ERROR_HUD_SECONDS = 8.0 / 3.0
 DICTATION_SHORT_TRANSCRIBING_UNTIL_PASTE = True
 DICTATION_SHORT_TRANSCRIBING_AUTO_HIDE_SECONDS = 0.5
+# Dictation-only punctuation trial; "terms" restores the comma-list prompt.
+DICTATION_MIXED_PROMPT_STYLE = "sentence_terms"
 
 
 class LWhisDictation(rumps.App):
@@ -2094,7 +2096,7 @@ class LWhisDictation(rumps.App):
 
     def _current_initial_prompt(self, *, language_mode=DICTATION_LANGUAGE_ENGLISH):
         prompt_style = (
-            "terms"
+            DICTATION_MIXED_PROMPT_STYLE
             if language_mode == DICTATION_LANGUAGE_ENGLISH_RUSSIAN
             else None
         )

@@ -26,6 +26,22 @@ class ASRPromptTests(unittest.TestCase):
             "AWS, GCP",
         )
 
+    def test_build_initial_prompt_sentence_terms_separates_each_term(self):
+        self.assertEqual(
+            build_initial_prompt(["AWS", "GCP", "ACME", "FP&A"], prompt_style="sentence_terms"),
+            "AWS. GCP. ACME. FP&A.",
+        )
+
+    def test_sentence_terms_preserves_internal_periods_and_phrases(self):
+        self.assertEqual(
+            build_initial_prompt(["U.S.A.", ".NET", "Python 3.12", "RNA guide"], prompt_style="sentence_terms"),
+            "U.S.A. .NET. Python 3.12. RNA guide.",
+        )
+
+    def test_sentence_terms_does_not_make_a_prompt_without_terms(self):
+        self.assertIsNone(build_initial_prompt([], prompt_style="sentence_terms"))
+        self.assertIsNone(build_initial_prompt(["", "   "], prompt_style="sentence_terms"))
+
     def test_apply_glossary_corrections_fixes_case_and_spacing(self):
         result = apply_glossary_corrections(
             "Open ray cast and l whis.",

@@ -1,11 +1,46 @@
+import ast
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+
+from asr_prompt import build_initial_prompt
+from dictation_language import DICTATION_LANGUAGE_ENGLISH, DICTATION_LANGUAGE_ENGLISH_RUSSIAN
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class DictationLanguageFallbackWiringTests(unittest.TestCase):
+    def current_initial_prompt(self, language_mode, *, prompt_style=None):
+        tree = ast.parse((ROOT / "dictation_app.py").read_text())
+        style = next(node.value.value for node in tree.body
+                     if isinstance(node, ast.Assign)
+                     and any(isinstance(target, ast.Name) and target.id == "DICTATION_MIXED_PROMPT_STYLE"
+                             for target in node.targets))
+        method = next(node for node in ast.walk(tree)
+                      if isinstance(node, ast.FunctionDef) and node.name == "_current_initial_prompt")
+        namespace = {
+            "DICTATION_LANGUAGE_ENGLISH": DICTATION_LANGUAGE_ENGLISH,
+            "DICTATION_LANGUAGE_ENGLISH_RUSSIAN": DICTATION_LANGUAGE_ENGLISH_RUSSIAN,
+            "DICTATION_MIXED_PROMPT_STYLE": prompt_style or style,
+            "build_initial_prompt": build_initial_prompt,
+        }
+        exec(compile(ast.Module(body=[method], type_ignores=[]), "dictation_app.py", "exec"), namespace)
+        app = SimpleNamespace(_prompt_glossary_terms=["AWS", "GCP"])
+        return namespace["_current_initial_prompt"](app, language_mode=language_mode)
+
+    def test_mixed_language_defaults_to_period_separated_terms(self):
+        # The local Dictation trial intentionally leaves Live's prompt unchanged.
+        self.assertEqual(self.current_initial_prompt(DICTATION_LANGUAGE_ENGLISH_RUSSIAN), "AWS. GCP.")
+
+    def test_english_only_prompt_is_unchanged_by_mixed_language_trial(self):
+        self.assertEqual(self.current_initial_prompt(DICTATION_LANGUAGE_ENGLISH),
+                         "Use these domain terms when appropriate: AWS, GCP.")
+
+    def test_mixed_prompt_trial_can_be_reverted_to_comma_list(self):
+        self.assertEqual(self.current_initial_prompt(DICTATION_LANGUAGE_ENGLISH_RUSSIAN, prompt_style="terms"),
+                         "AWS, GCP")
+
     def test_transcribe_trims_audio_before_asr(self):
         source = (ROOT / "dictation_app.py").read_text()
 
