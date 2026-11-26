@@ -74,6 +74,28 @@ If restoring volume fails, the original level remains saved for a later restore
 attempt or the next app launch. A new recording does not replace that saved level
 with the already-ducked volume.
 
+The audio log retains `original_volume` (before ducking), `target_volume` (the
+requested reduced level), and `observed_volume` (read back during restoration),
+even after successful restoration removes the recovery file. The immediate
+diagnostics reuse existing volume reads. An observed value of `None` means the
+read did not complete.
+
+After successful restoration, an independent background observer retains those
+values and checks the same controller again at 0.5 and 2 seconds from the
+immediate verification. These two extra reads only log the observed value and
+whether it matches the original; they never change volume or schedule a restore.
+Actual elapsed time is logged because a slow volume query can miss its scheduled
+checkpoint. A new recording, restore generation, or shutdown cancels remaining
+checks and discards any stale in-flight result. Observation does not hold the
+volume-control I/O lock, wait on capture/ASR/paste, or launch Music if it has quit.
+Manual volume changes are logged as differences, not treated as proof of a bug.
+
+To verify the actual Music observation script on macOS, keep Music running and
+run `LWHIS_NATIVE_AUDIO_TESTS=1 ./venv/bin/python -m unittest tests.test_audio_duck_native`.
+This opt-in test only reads volume; it neither starts Music nor changes volume.
+It skips when Music is not running. Unlike mocked unit tests, it catches
+AppleScript terminology and runtime errors.
+
 Quit and Restart stop the capture worker and attempt to restore volume before
 exiting. They also wait briefly for any pending Last Dictation save. If cleanup
 or saving cannot finish, the app stays open and reports the problem under

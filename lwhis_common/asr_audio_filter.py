@@ -890,6 +890,48 @@ def _segment_speech_activity_status(
     return "weak"
 
 
+def _segment_has_excessive_density(segments, index, audio_duration):
+    segment = segments[index] or {}
+    start = _safe_float(segment.get("start"))
+    end = _safe_float(segment.get("end"))
+    if (start is None or end is None or not np.isfinite(start) or not np.isfinite(end)
+            or start < 0.0 or end <= start or audio_duration is None
+            or not np.isfinite(audio_duration) or end > audio_duration):
+        return False
+    words = transcript_word_count(str(segment.get("text") or ""))
+    # A short word can legitimately have a very narrow alignment interval.
+    if words < 2 or words <= (end - start) * MAX_TRANSCRIPT_WORDS_PER_TOTAL_SECOND + 1e-6:
+        return False
+
+    # Density cannot establish a hallucination when the alignment contradicts
+    # neighboring segments or its own word timestamps.
+    for neighbor_index, is_previous in ((index - 1, True), (index + 1, False)):
+        if not 0 <= neighbor_index < len(segments):
+            continue
+        neighbor = segments[neighbor_index] or {}
+        neighbor_start = _safe_float(neighbor.get("start"))
+        neighbor_end = _safe_float(neighbor.get("end"))
+        if (neighbor_start is None or neighbor_end is None
+                or not np.isfinite(neighbor_start) or not np.isfinite(neighbor_end)
+                or neighbor_start < 0.0 or neighbor_end < neighbor_start):
+            return False
+        if is_previous and neighbor_end > start + 1e-6:
+            return False
+        if not is_previous and end > neighbor_start + 1e-6:
+            return False
+    previous_end = start
+    for word in segment.get("words") or ():
+        word_start = _safe_float(word.get("start"))
+        word_end = _safe_float(word.get("end"))
+        if (word_start is None or word_end is None
+                or not np.isfinite(word_start) or not np.isfinite(word_end)
+                or word_end <= word_start or word_start < previous_end - 1e-6
+                or word_end > end + 1e-6):
+            return False
+        previous_end = word_end
+    return True
+
+
 def trim_trailing_unsupported_segment(
     result,
     *,
@@ -964,13 +1006,34 @@ def result_after_segment_trim(result, trim_metadata, *, text=None):
 
 def filter_unsupported_transcript_segments(
     result, *, audio=None, sample_rate=16000, profile=DEFAULT_ASR_AUDIO_PROFILE,
+    density_only=False,
 ):
-    """Remove silent segments only when their text can be mapped without ambiguity."""
+    """Remove silent or weak, overly dense segments with unambiguous text mapping.
+
+    Density-only callers retain their existing silence policy and avoid audio
+    scans for ordinary segments. The input result and its metadata stay intact.
+    """
     result = result or {}
+    if audio is None:
+        return result
     segments = result.get("segments") or []
-    removed = {index for index, segment in enumerate(segments)
-               if str((segment or {}).get("text", "")).strip()
-               and _segment_speech_activity_status(segment, audio, sample_rate=sample_rate, profile=profile) == "unsupported"}
+    audio_duration = _audio_duration_seconds(audio, sample_rate)
+    removed = set()
+    density_removed = []
+    for index, segment in enumerate(segments):
+        if not str((segment or {}).get("text", "")).strip():
+            continue
+        dense = _segment_has_excessive_density(segments, index, audio_duration)
+        if density_only and not dense:
+            continue
+        status = _segment_speech_activity_status(
+            segment, audio, sample_rate=sample_rate, profile=profile,
+        )
+        if dense and status in {"weak", "unsupported"}:
+            removed.add(index)
+            density_removed.append(index)
+        elif not density_only and status == "unsupported":
+            removed.add(index)
     if not removed:
         return result
     value = str(result.get("text") or "")
@@ -995,8 +1058,12 @@ def filter_unsupported_transcript_segments(
         result, {"trimmed": True, "removed_segment_indices": removed},
         text=re.sub(r"\s{2,}", " ", value).strip(),
     )
-    clean["_segment_cleanup"] = {"removed_segment_indices": sorted(removed),
-                                 "reason": "unsupported_audio"}
+    clean["_segment_cleanup"] = {
+        "trimmed": True,
+        "removed_segment_indices": sorted(removed),
+        "density_removed_segment_indices": density_removed,
+        "reason": "excessive_segment_density" if density_only else "unsupported_audio",
+    }
     return clean
 
 

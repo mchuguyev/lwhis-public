@@ -69,6 +69,11 @@ Hold `Shift` with right `Command` to use mixed English/Russian dictation.
 Without `Shift`, dictation uses English. These shortcuts are also listed in the
 app's **Shortcuts** menu.
 
+Press right `Command` + `V` to copy Last Dictation and paste it into the current
+text field. The text stays on the clipboard. Left `Command` + `V` remains normal
+paste. If recording has already started while holding right `Command`, this
+shortcut cancels that recording without transcribing it.
+
 Press `Escape` to cancel a recording or pending transcription without pasting.
 An ASR request already running may finish in the background; its result is ignored.
 

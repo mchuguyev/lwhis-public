@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 from pasteboard import (
     CLIPBOARD_SETTLE_SECONDS,
@@ -8,6 +8,7 @@ from pasteboard import (
     paste_completion_wait_seconds,
     paste_text,
     pasteboard_snapshot,
+    post_paste_shortcut,
     restore_pasteboard_snapshot,
     ClipboardRestoreController,
 )
@@ -112,19 +113,105 @@ class PasteboardTests(unittest.TestCase):
     def _clipboard_fixture(self):
         return {"value": "original", "count": 0, "controller": ClipboardRestoreController()}, []
 
-    def _paste(self, text, clipboard, callbacks, *, post=lambda: True):
+    def _paste(self, text, clipboard, callbacks, *, post=lambda: True, **overrides):
         def write(value):
             clipboard.update(value=value, count=clipboard["count"] + 1)
             return True
 
-        return paste_text(
-            text, run=lambda command, **kwargs: write(kwargs["input"].decode()),
+        options = dict(run=lambda command, **kwargs: write(kwargs["input"].decode()),
             sleep=lambda _: None, is_accessibility_trusted=lambda: True,
             post_paste_shortcut=post, snapshot_clipboard=lambda: clipboard["value"],
             restore_clipboard=write, clipboard_change_count=lambda: clipboard["count"],
             restore_controller=clipboard["controller"], wait_for_clipboard_restore=False,
             schedule_restore=lambda delay, callback: callbacks.append(callback),
         )
+        options.update(overrides)
+        return paste_text(text, **options)
+
+    def test_persistent_paste_cancels_pending_restore_and_becomes_next_original(self):
+        clipboard, callbacks = self._clipboard_fixture()
+        self._paste("previous dictation", clipboard, callbacks)
+        snapshots, restores, sleeps = Mock(), Mock(), Mock()
+        posted = []
+        self.assertTrue(self._paste(
+            "Last Dictation", clipboard, callbacks,
+            restore_clipboard_after_paste=False, sleep=sleeps,
+            snapshot_clipboard=snapshots, restore_clipboard=restores,
+            post=lambda: posted.append(clipboard["value"]) or True,
+        ))
+        self.assertEqual(posted, ["Last Dictation"])
+        self.assertEqual(len(callbacks), 1)
+        callbacks[0]()
+        self.assertEqual(clipboard["value"], "Last Dictation")
+        snapshots.assert_not_called()
+        restores.assert_not_called()
+        sleeps.assert_called_once_with(CLIPBOARD_SETTLE_SECONDS)
+        self._paste("next dictation", clipboard, callbacks)
+        callbacks[-1]()
+        self.assertEqual(clipboard["value"], "Last Dictation")
+
+    def test_failed_persistent_post_leaves_last_dictation_for_manual_paste(self):
+        clipboard, callbacks = self._clipboard_fixture()
+        self.assertFalse(self._paste(
+            "Last Dictation", clipboard, callbacks,
+            restore_clipboard_after_paste=False, post=lambda: False,
+        ))
+        self.assertEqual(clipboard["value"], "Last Dictation")
+        self.assertEqual(callbacks, [])
+
+    def test_failed_persistent_copy_preserves_previous_restore(self):
+        clipboard, callbacks = self._clipboard_fixture()
+        self._paste("previous dictation", clipboard, callbacks)
+        self.assertFalse(self._paste(
+            "Last Dictation", clipboard, callbacks, restore_clipboard_after_paste=False,
+            run=Mock(side_effect=OSError("copy unavailable")),
+        ))
+        callbacks[0]()
+        self.assertEqual(clipboard["value"], "original")
+
+    def test_persistent_paste_skips_post_on_user_copy_or_shutdown_during_settle(self):
+        for user_copy in (False, True):
+            with self.subTest(user_copy=user_copy):
+                clipboard, callbacks = self._clipboard_fixture()
+                allowed = [True]
+                def settle(_):
+                    if user_copy:
+                        clipboard.update(value="user copy", count=clipboard["count"] + 1)
+                    else:
+                        allowed[0] = False
+                posted = Mock()
+                self.assertFalse(self._paste(
+                    "Last Dictation", clipboard, callbacks, restore_clipboard_after_paste=False,
+                    can_paste=lambda: allowed[0], sleep=settle, post=posted,
+                ))
+                posted.assert_not_called()
+                self.assertEqual(clipboard["value"], "user copy" if user_copy else "Last Dictation")
+                self.assertEqual(callbacks, [])
+
+    def test_persistent_paste_does_not_touch_clipboard_without_permission_or_after_shutdown(self):
+        for permission in (False, True):
+            clipboard, callbacks = self._clipboard_fixture()
+            copy, posted = Mock(), Mock()
+            self.assertFalse(self._paste(
+                "Last Dictation", clipboard, callbacks, restore_clipboard_after_paste=False,
+                is_accessibility_trusted=lambda: permission, request_accessibility=Mock(),
+                can_paste=lambda: False, run=copy, post=posted,
+            ))
+            copy.assert_not_called()
+            posted.assert_not_called()
+
+    def test_synthetic_paste_tags_both_events_without_changing_normal_paste(self):
+        for tag in (None, 0x4C574850):
+            api = Mock()
+            api.CGEventCreateKeyboardEvent.side_effect = [101, 102]
+            with patch("pasteboard._application_services", return_value=api), \
+                    patch("pasteboard._core_foundation"), patch("pasteboard._release") as release:
+                self.assertTrue(post_paste_shortcut(sleep=Mock(), event_tag=tag))
+            self.assertEqual(api.CGEventPost.call_args_list, [call(0, 101), call(0, 102)])
+            self.assertEqual(api.CGEventSetFlags.call_args_list, [call(101, 1 << 20), call(102, 1 << 20)])
+            self.assertEqual(release.call_args_list, [call(101), call(102)])
+            self.assertEqual(api.CGEventSetIntegerValueField.call_args_list,
+                             [] if tag is None else [call(101, 42, tag), call(102, 42, tag)])
 
     def test_copy_text_to_clipboard_copies_utf8_text(self):
         events = []

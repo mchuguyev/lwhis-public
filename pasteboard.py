@@ -155,7 +155,7 @@ def accessibility_permission_alert(*, trusted, settings_opened):
     }
 
 
-def post_paste_shortcut(sleep=time.sleep):
+def post_paste_shortcut(sleep=time.sleep, *, event_tag=None):
     app_services = _application_services()
     cf = _core_foundation()
     app_services.CGEventCreateKeyboardEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool]
@@ -173,6 +173,11 @@ def post_paste_shortcut(sleep=time.sleep):
         return False
 
     try:
+        if event_tag is not None:
+            app_services.CGEventSetIntegerValueField.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int64]
+            app_services.CGEventSetIntegerValueField.restype = None
+            for event in events:
+                app_services.CGEventSetIntegerValueField(event, 42, event_tag)
         app_services.CGEventSetFlags(events[0], CG_EVENT_FLAG_MASK_COMMAND)
         app_services.CGEventPost(CG_HID_EVENT_TAP, events[0])
         sleep(PASTE_SHORTCUT_KEY_HOLD_SECONDS)
@@ -318,6 +323,8 @@ def paste_text(
     schedule_restore=schedule_delayed_restore,
     clipboard_change_count=None,
     restore_controller=None,
+    restore_clipboard_after_paste=True,
+    can_paste=None,
 ):
     def note(message):
         if log:
@@ -333,24 +340,39 @@ def paste_text(
     restore_original_clipboard = None
     try:
         with controller.lock:
-            original_clipboard = controller.original_snapshot(snapshot_clipboard, read_count())
+            if can_paste is not None and not can_paste():
+                return False
+            original_clipboard = (
+                controller.original_snapshot(snapshot_clipboard, read_count())
+                if restore_clipboard_after_paste else None
+            )
             if not copy_text_to_clipboard(text, run, note):
                 return False
             copied_change_count = read_count()
-            restore_original_clipboard = controller.claim(
-                original_clipboard, copied_change_count, read_count=read_count,
-                restore=restore_clipboard, note=note,
-            )
+            if restore_clipboard_after_paste:
+                restore_original_clipboard = controller.claim(
+                    original_clipboard, copied_change_count, read_count=read_count,
+                    restore=restore_clipboard, note=note,
+                )
+            else:
+                controller.pending = None
             sleep(CLIPBOARD_SETTLE_SECONDS)
-            if read_count() != copied_change_count:
-                restore_original_clipboard()
-                note("[insert] clipboard changed before paste; shortcut skipped")
+            if read_count() != copied_change_count or (can_paste is not None and not can_paste()):
+                if restore_original_clipboard is not None:
+                    restore_original_clipboard()
+                note("[insert] clipboard changed or paste cancelled; shortcut skipped")
                 return False
             if not post_paste_shortcut():
-                restore_original_clipboard()
-                note("[insert] paste shortcut could not be posted; clipboard restore attempted")
+                if restore_original_clipboard is not None:
+                    restore_original_clipboard()
+                note("[insert] paste shortcut could not be posted; " + (
+                    "clipboard restore attempted" if restore_original_clipboard is not None
+                    else "text remains on clipboard"
+                ))
                 return False
             note("[insert] paste shortcut posted")
+        if not restore_clipboard_after_paste:
+            return True
         restore_delay = paste_completion_wait_seconds(text)
         if wait_for_clipboard_restore:
             sleep(restore_delay)

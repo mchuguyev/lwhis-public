@@ -1,7 +1,9 @@
 import json
 import subprocess
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 
 
 AUDIO_MODE_OFF = "off"
@@ -21,6 +23,15 @@ class VolumeUnavailable(RuntimeError):
     pass
 
 
+@dataclass(frozen=True)
+class VolumeRestoreObservation:
+    controller: str | None
+    original_volume: int
+    target_volume: int | None
+    verified_at: float
+    read_volume: Callable[[], int] = field(repr=False, compare=False)
+
+
 def _parse_volume(value, source):
     text = str(value or "").strip()
     if not text or text.lower() == "missing value":
@@ -32,10 +43,11 @@ def _parse_volume(value, source):
 
 
 class AppleScriptVolumeTarget:
-    def __init__(self, *, name, get_script, set_script, run=subprocess.run):
+    def __init__(self, *, name, get_script, set_script, observation_script=None, run=subprocess.run):
         self.name = name
         self._get_script = get_script
         self._set_script = set_script
+        self._observation_script = observation_script or get_script
         self._run = run
 
     def _run_script(self, script):
@@ -57,6 +69,10 @@ class AppleScriptVolumeTarget:
 
     def get_volume(self):
         result = self._run_script(self._get_script)
+        return _parse_volume(result.stdout, self.name)
+
+    def observe_volume(self):
+        result = self._run_script(self._observation_script)
         return _parse_volume(result.stdout, self.name)
 
     def set_volume(self, volume):
@@ -92,6 +108,13 @@ class VolumeController:
                     name="Music",
                     get_script='tell application "Music" to get sound volume',
                     set_script='tell application "Music" to set sound volume to {volume}',
+                    observation_script=(
+                        'if application "Music" is running then\n'
+                        'tell application "Music"\n'
+                        'return sound volume\n'
+                        'end tell\n'
+                        'end if\nreturn missing value'
+                    ),
                     run=run,
                 )
             )
@@ -139,12 +162,18 @@ class VolumeController:
             raise VolumeUnavailable("no active volume target")
         return self._active_target.get_volume()
 
+    def get_observation_reader(self):
+        if self._active_target is None:
+            raise VolumeUnavailable("no active volume target")
+        return self._active_target.observe_volume
+
 
 class AudioDucker:
-    def __init__(self, controller=None, *, state_path=None, log=None):
+    def __init__(self, controller=None, *, state_path=None, log=None, on_restore_verified=None):
         self._controller = controller or VolumeController()
         self._state_path = Path(state_path) if state_path is not None else None
         self._log = log
+        self._on_restore_verified = on_restore_verified
         self._original_volume = None
         self._target_volume = None
         self._mode = AUDIO_MODE_OFF
@@ -174,16 +203,25 @@ class AudioDucker:
             self._target_volume = target
             self._mode = mode
             self._controller.set_volume(target)
-            self._note(f"[audio] {AUDIO_MODE_LABELS[mode]} using {getattr(self._controller, 'active_target_name', 'volume')}")
+            self._note(
+                f"[audio] {AUDIO_MODE_LABELS[mode]} using {getattr(self._controller, 'active_target_name', 'volume')} "
+                f"original_volume={original} target_volume={target}"
+            )
             return True
         except Exception as exc:
-            self._note(f"[audio] duck failed: {exc}")
+            self._note(
+                f"[audio] duck failed: {exc} "
+                f"controller={getattr(self._controller, 'active_target_name', None)} "
+                f"original_volume={self._original_volume} target_volume={self._target_volume}"
+            )
             return False
 
     def restore(self):
         if self._original_volume is None:
             return False
         original = self._original_volume
+        target = self._target_volume
+        actual = None
         try:
             self._controller.set_volume(original)
             actual = self._controller.get_active_volume()
@@ -191,14 +229,35 @@ class AudioDucker:
                 raise VolumeUnavailable(
                     f"volume remains at {actual} instead of {original}"
                 )
+            verified_at = time.monotonic()
             self._delete_state()
             self._original_volume = None
             self._target_volume = None
             self._mode = AUDIO_MODE_OFF
-            return True
+            self._note(
+                f"[audio] restore verified controller={getattr(self._controller, 'active_target_name', None)} "
+                f"original_volume={original} target_volume={target} observed_volume={actual}"
+            )
         except Exception as exc:
-            self._note(f"[audio] restore failed: {exc}")
+            self._note(
+                f"[audio] restore failed: {exc} "
+                f"controller={getattr(self._controller, 'active_target_name', None)} "
+                f"original_volume={original} target_volume={target} observed_volume={actual}"
+            )
             return False
+
+        if self._on_restore_verified is not None:
+            try:
+                self._on_restore_verified(VolumeRestoreObservation(
+                    controller=getattr(self._controller, "active_target_name", None),
+                    original_volume=original,
+                    target_volume=target,
+                    verified_at=verified_at,
+                    read_volume=self._controller.get_observation_reader(),
+                ))
+            except Exception as exc:
+                self._note(f"[audio] restore observation scheduling failed: {exc}")
+        return True
 
     def restore_pending_state(self):
         if self._original_volume is not None:

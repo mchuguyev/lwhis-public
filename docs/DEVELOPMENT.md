@@ -29,6 +29,21 @@ This repository owns:
 
 The sibling `../lwhis-live` repository owns Live Transcriber.
 
+## Last Dictation Paste Shortcut
+
+`dictation_paste_hotkey.py` consumes Right Command+V with an active macOS event
+tap, before the foreground app can paste the previous clipboard. Left Command+V
+and combinations with Shift, Option, or Control pass through. Accessibility
+permission is required. Help lists the shortcut; a failed tap appears in Last Issue.
+
+The chord cancels the pending recording hold or active dictation, then dispatches
+clipboard work to a worker. It never waits for capture cleanup, audio, or HUD
+animation. The normal recording threshold and paste timing remain unchanged.
+Synthetic paste events are tagged to prevent recursion while V remains held.
+This explicit copy-and-paste keeps Last Dictation on the clipboard and invalidates
+any pending clipboard restoration. Ordinary dictation still restores the prior
+clipboard. Reusing Last Dictation does not increment the processed-request counter.
+
 ## Common Commands
 
 ```bash
@@ -58,6 +73,26 @@ venv/bin/python tools/check_shared_drift.py
 ```
 
 Also run both repositories' unit tests.
+
+## Segment Density Guard
+
+The common ASR filter applies the existing six-words-per-second heuristic to
+individual segments, without a tail-duration or decode-window cutoff. Removal
+requires at least two words, excessive density, and weak or absent acoustic
+support. Dense speech with sufficient acoustic support is kept. This is a
+conservative heuristic, not a physical speech-rate limit.
+
+Density-based removal is disabled for missing, non-finite, zero-duration,
+overlapping, out-of-audio, or contradictory segment/word timestamps. The existing
+silence guard still checks the neighborhood of a collapsed timestamp. Ambiguous
+mapping between aggregate text and segment text preserves the original result.
+
+Dictation keeps its existing silence-tail policy, then uses density-only cleanup
+for all remaining segments. Ordinary segments do not trigger another audio scan.
+Live reuses its existing per-segment acoustic pass for both checks. Cleanup keeps
+text and retained metadata aligned without mutating the raw ASR result; Dictation
+debug bundles store both cleanup steps. No extra inference or HUD wait is added.
+Run both product suites and benchmark cleanup latency before changing this rule.
 
 ## Runtime State
 

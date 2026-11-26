@@ -27,13 +27,14 @@ from app_settings import (
     save_app_settings,
 )
 from appkit_ui import on_main_thread
-from asr_audio_filter import asr_audio_trim_metadata
+from asr_audio_filter import asr_audio_trim_metadata, filter_unsupported_transcript_segments
 from asr_models import MODELS
 from asr_prompt import apply_glossary_corrections, build_initial_prompt, normalize_glossary
 from asr_result_filter import (
     ASR_AUDIO_PROFILE_DICTATION,
     repeated_transcript_tail_trim_metadata,
     trailing_transcript_segment_trim_metadata,
+    result_after_segment_trim,
     trim_trailing_unsupported_segment,
     trim_repeated_transcript_tail,
 )
@@ -83,6 +84,7 @@ from dictation_queue_status import (
     start_request_queue_monitor,
 )
 from dictation_help import show_dictation_shortcuts_help
+from dictation_paste_hotkey import PasteLastEventTap, PASTE_LAST_EVENT_TAG
 from dictation_issues import issue_hud_message, issue_menu_lines, unrecognized_dictation_detail
 from dictation_readiness import READINESS_KEYS, collect_readiness, readiness_details
 from lwhis_common.runtime_identity import capture_runtime_identity
@@ -154,6 +156,7 @@ from pasteboard import (
     copy_text_to_clipboard,
     open_accessibility_settings,
     paste_text,
+    post_paste_shortcut,
     request_accessibility_permission,
 )
 
@@ -186,6 +189,7 @@ DICTATION_CAPTURE_WORKER_TERMINATE_TIMEOUT_SECONDS = 0.5
 RESTART_QUIT_DELAY_SECONDS = 1.0
 AUDIO_DEVICE_QUERY_TIMEOUT_SECONDS = 2.0
 AUDIO_DUCK_RESTORE_RETRY_DELAYS_SECONDS = (0.5, 2.0, 5.0, 15.0)
+AUDIO_DUCK_RESTORE_OBSERVATION_OFFSETS_SECONDS = (0.5, 2.0)
 DICTATION_ERROR_HUD_SECONDS = 8.0 / 3.0
 DICTATION_SHORT_TRANSCRIBING_UNTIL_PASTE = True
 DICTATION_SHORT_TRANSCRIBING_AUTO_HIDE_SECONDS = 0.5
@@ -257,6 +261,8 @@ class LWhisDictation(rumps.App):
         self._startup_loading = True
         self._restart_hud_active = False
         self._last_dictation_text = ""
+        self._paste_last_hotkey = None
+        self._paste_last_in_flight = False
         self._last_issue = None
         self._displayed_issue = None
         self._issue_until = None
@@ -274,6 +280,7 @@ class LWhisDictation(rumps.App):
         self._audio_ducker = AudioDucker(
             state_path=AUDIO_STATE_FILE,
             log=self._log,
+            on_restore_verified=self._observe_audio_duck_restore_async,
         )
         self._audio_duck_lock = threading.Lock()
         self._audio_duck_io_lock = threading.Lock()
@@ -317,6 +324,7 @@ class LWhisDictation(rumps.App):
         self._show_pending_restart_hud()
         self._setup_key_monitor()
         self._setup_paste_permission()
+        self._setup_paste_last_hotkey()
         self._start_model_warmup("startup")
 
     def _ensure_app_storage_dirs(self):
@@ -553,6 +561,58 @@ class LWhisDictation(rumps.App):
         thread = threading.Thread(
             target=run_retry,
             name="lwhis-audio-duck-restore-retry",
+            daemon=True,
+        )
+        thread.start()
+        return thread
+
+    def _observe_audio_duck_restore_async(self, observation):
+        with self._audio_duck_lock:
+            generation = self._audio_duck_generation
+
+        def is_current():
+            with self._audio_duck_lock:
+                return (
+                    generation == self._audio_duck_generation
+                    and not self._recording
+                    and not self._shutdown_requested
+                )
+
+        if not is_current():
+            return None
+
+        def observe():
+            for offset in AUDIO_DUCK_RESTORE_OBSERVATION_OFFSETS_SECONDS:
+                if not is_current():
+                    return
+                time.sleep(max(0.0, observation.verified_at + offset - time.monotonic()))
+                if not is_current():
+                    return
+                actual = None
+                error = None
+                # The reader is pinned to the restored target. Never hold the
+                # volume I/O lock: diagnostics must not delay a new duck/restore.
+                try:
+                    actual = observation.read_volume()
+                except Exception as exc:
+                    error = str(exc)
+                if not is_current():
+                    return
+                self._log_startup_event(
+                    "audio duck restore observed",
+                    elapsed_ms=(time.monotonic() - observation.verified_at) * 1000.0,
+                    checkpoint_seconds=offset,
+                    controller=observation.controller,
+                    original_volume=observation.original_volume,
+                    target_volume=observation.target_volume,
+                    observed_volume=actual,
+                    matches_original=None if error is not None else actual == observation.original_volume,
+                    error=error,
+                )
+
+        thread = threading.Thread(
+            target=observe,
+            name="lwhis-audio-restore-observer",
             daemon=True,
         )
         thread.start()
@@ -1006,6 +1066,60 @@ class LWhisDictation(rumps.App):
             except Exception:
                 pass
 
+    def _setup_paste_last_hotkey(self):
+        try:
+            self._paste_last_hotkey = PasteLastEventTap(self._on_paste_last_hotkey, log=self._log)
+            if self._paste_last_hotkey.start():
+                self._log("[hotkey] Right Command+V ready")
+                return
+        except Exception as exc:
+            self._log(f"[hotkey] Right Command+V unavailable: {exc}")
+        self._report_dictation_issue(
+            "Last Dictation shortcut unavailable",
+            "Enable Accessibility for LWhis Dictation, then restart it. Copy Last Dictation remains available in the menu.",
+            show_hud=False,
+        )
+
+    def _on_paste_last_hotkey(self):
+        with self._dictation_control_lock:
+            if self._shutdown_requested:
+                return
+            self._cancel_current_dictation(reason="paste last dictation")
+            self._cmd_down_time = None
+            if self._paste_last_in_flight:
+                return
+            text = self._last_dictation_text
+            if not text:
+                self._report_dictation_issue(
+                    "No Last Dictation", "Record a dictation before using Right Command+V.", show_hud=False,
+                )
+                return
+            self._paste_last_in_flight = True
+
+        def paste_last():
+            try:
+                ok = paste_text(
+                    text, log=self._log, restore_clipboard_after_paste=False,
+                    post_paste_shortcut=lambda: post_paste_shortcut(event_tag=PASTE_LAST_EVENT_TAG),
+                    can_paste=lambda: not self._shutdown_requested,
+                )
+                if ok:
+                    play_audio_cue_async(AUDIO_CUE_TEXT_PASTED)
+                elif not self._shutdown_requested:
+                    self._report_dictation_issue(
+                        "Last Dictation paste failed",
+                        "Use Copy Last Dictation in the menu, then paste manually. Check Accessibility permission.",
+                        show_hud=False,
+                    )
+            finally:
+                self._paste_last_in_flight = False
+
+        try:
+            threading.Thread(target=paste_last, name="lwhis-paste-last", daemon=True).start()
+        except Exception:
+            self._paste_last_in_flight = False
+            raise
+
     def _on_restart(self, _):
         self._restart_application("menu")
 
@@ -1088,6 +1202,8 @@ class LWhisDictation(rumps.App):
             if key_code != RIGHT_COMMAND_KEY_CODE:
                 return
             cmd_held = bool(flags & command_mask)
+            if cmd_held and getattr(getattr(self, "_paste_last_hotkey", None), "command_consumed", False):
+                return
             if cmd_held and self._cmd_down_time is None:
                 replacing_processing = False
                 if self._processing or self._dictation_session.state == "processing":
@@ -1550,6 +1666,8 @@ class LWhisDictation(rumps.App):
 
     def _start_dictation_capture_if_ready(self):
         if self._shutdown_requested or self._processing or self._cmd_down_time is None:
+            return
+        if getattr(getattr(self, "_paste_last_hotkey", None), "command_consumed", False):
             return
         if self._dictation_capture_thread_active():
             return
@@ -2118,7 +2236,16 @@ class LWhisDictation(rumps.App):
                 "[dictation] trailing unsupported transcript segment trimmed "
                 f"reason={segment_trim.reason} start={segment_trim.start}"
             )
-        tail_trim = trim_repeated_transcript_tail(segment_trim.text)
+        segment_cleanup = trailing_transcript_segment_trim_metadata(segment_trim)
+        source_result = result_after_segment_trim(result, segment_cleanup, text=segment_trim.text)
+        density_result = filter_unsupported_transcript_segments(
+            source_result, audio=audio, sample_rate=SAMPLE_RATE,
+            profile=ASR_AUDIO_PROFILE_DICTATION, density_only=True,
+        )
+        density_cleanup = (
+            density_result.get("_segment_cleanup", {}) if density_result is not source_result else {}
+        )
+        tail_trim = trim_repeated_transcript_tail(density_result.get("text", segment_trim.text))
         if tail_trim.trimmed:
             self._log(
                 "[dictation] repeated transcript tail trimmed "
@@ -2135,9 +2262,8 @@ class LWhisDictation(rumps.App):
                 f"count={len(correction.corrections)} replacements={replacements}"
             )
         cleanup = repeated_transcript_tail_trim_metadata(tail_trim)
-        cleanup["trailing_segment"] = trailing_transcript_segment_trim_metadata(
-            segment_trim
-        )
+        cleanup["segment_filter"] = density_cleanup
+        cleanup["trailing_segment"] = segment_cleanup
         return correction.text.strip(), correction.corrections, cleanup
 
     def _transcribe(self, *, language_mode=DICTATION_LANGUAGE_ENGLISH, session_token=None, frames=None):

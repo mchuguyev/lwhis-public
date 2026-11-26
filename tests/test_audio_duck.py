@@ -1,8 +1,10 @@
 import json
 from pathlib import Path
+from dataclasses import FrozenInstanceError
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import Mock
 
 from audio_duck import (
     AUDIO_MODE_DUCK,
@@ -166,6 +168,136 @@ class AudioDuckTests(unittest.TestCase):
             run.commands[-1],
             ["osascript", "-e", 'tell application "Music" to set sound volume to 0'],
         )
+
+    def test_volume_values_remain_in_log_after_success_removes_recovery_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "volume.json"
+            messages = []
+            run = FakeRun(["missing value", "81", "", "", "81"])
+            ducker = AudioDucker(
+                controller=VolumeController(run=run), state_path=state_path,
+                log=messages.append,
+            )
+
+            self.assertTrue(ducker.begin(AUDIO_MODE_DUCK))
+            self.assertTrue(ducker.restore())
+            self.assertFalse(state_path.exists())
+            self.assertFalse(ducker.has_pending_restore)
+            self.assertEqual(messages, [
+                "[audio] Duck 50% using Music original_volume=81 target_volume=40",
+                "[audio] restore verified controller=Music original_volume=81 target_volume=40 observed_volume=81",
+            ])
+            self.assertEqual(len(run.commands), 5, "Logging must not add volume queries")
+
+    def test_failed_verification_logs_values_and_preserves_them_on_retry(self):
+        messages = []
+        run = FakeRun(["missing value", "80", "", "", "40", "", "80"])
+        ducker = AudioDucker(controller=VolumeController(run=run), log=messages.append)
+
+        self.assertTrue(ducker.begin(AUDIO_MODE_DUCK))
+        self.assertFalse(ducker.restore())
+        self.assertIn("original_volume=80 target_volume=40 observed_volume=40", messages[-1])
+        self.assertTrue(ducker.restore())
+        self.assertIn("original_volume=80 target_volume=40 observed_volume=80", messages[-1])
+        self.assertEqual(len(run.commands), 7)
+
+    def test_restore_timeout_does_not_report_an_unread_volume_as_verified(self):
+        messages = []
+        run = FakeRun(["80", "", "", subprocess.TimeoutExpired("osascript", 2)])
+        ducker = AudioDucker(controller=VolumeController(run=run), log=messages.append)
+
+        self.assertTrue(ducker.begin(AUDIO_MODE_DUCK))
+        self.assertFalse(ducker.restore())
+        self.assertTrue(ducker.has_pending_restore)
+        self.assertIn("original_volume=80 target_volume=40 observed_volume=None", messages[-1])
+        self.assertNotIn("restore verified", messages[-1])
+        self.assertEqual(len(run.commands), 4)
+
+    def test_timed_out_duck_logs_saved_original_and_target(self):
+        messages = []
+        run = FakeRun(["80", subprocess.TimeoutExpired("osascript", 2)])
+        ducker = AudioDucker(controller=VolumeController(run=run), log=messages.append)
+
+        self.assertFalse(ducker.begin(AUDIO_MODE_DUCK))
+        self.assertTrue(ducker.has_pending_restore)
+        self.assertIn("original_volume=80 target_volume=40", messages[-1])
+        self.assertEqual(len(run.commands), 2)
+
+    def test_observation_retains_values_and_reader_without_more_restore_io(self):
+        observations = []
+        run = FakeRun(["80", "", "", "80", "40"])
+        controller = VolumeController(run=run)
+        ducker = AudioDucker(controller=controller, on_restore_verified=observations.append)
+
+        self.assertTrue(ducker.begin(AUDIO_MODE_DUCK))
+        self.assertTrue(ducker.restore())
+        self.assertFalse(ducker.has_pending_restore)
+        self.assertEqual(len(run.commands), 4)
+        observation, = observations
+        self.assertEqual((observation.original_volume, observation.target_volume), (80, 40))
+        self.assertGreater(observation.verified_at, 0)
+        with self.assertRaises(FrozenInstanceError):
+            observation.original_volume = 40
+        controller.select_target("Music")
+        self.assertEqual(observation.read_volume(), 40)
+        self.assertEqual(run.commands[-1][-1], "output volume of (get volume settings)")
+        self.assertFalse(ducker.has_pending_restore)
+
+    def test_music_observation_guards_against_launching_a_closed_app(self):
+        run = FakeRun(["missing value"])
+        controller = VolumeController(run=run)
+        controller.select_target("Music")
+        with self.assertRaises(VolumeUnavailable):
+            controller.get_observation_reader()()
+        script = run.commands[0][-1]
+        self.assertEqual(script, (
+            'if application "Music" is running then\n'
+            'tell application "Music"\n'
+            'return sound volume\n'
+            'end tell\n'
+            'end if\nreturn missing value'
+        ))
+        self.assertNotIn("set sound volume", script)
+        self.assertEqual(run.options[0]["timeout"], APPLE_SCRIPT_TIMEOUT_SECONDS)
+
+    def test_failed_restore_only_schedules_observation_after_successful_retry(self):
+        observations = []
+        run = FakeRun(["80", "", "", "40", "", "80"])
+        ducker = AudioDucker(controller=VolumeController(run=run), on_restore_verified=observations.append)
+        self.assertTrue(ducker.begin(AUDIO_MODE_DUCK))
+        self.assertFalse(ducker.restore())
+        self.assertEqual(observations, [])
+        self.assertTrue(ducker.restore())
+        self.assertEqual(len(observations), 1)
+        self.assertEqual(observations[0].original_volume, 80)
+        self.assertFalse(ducker.restore())
+        self.assertEqual(len(observations), 1)
+
+    def test_observation_scheduling_failure_does_not_fail_successful_restore(self):
+        messages = []
+        observer = Mock(side_effect=RuntimeError("cannot start observer"))
+        run = FakeRun(["80", "", "", "80"])
+        ducker = AudioDucker(controller=VolumeController(run=run), log=messages.append,
+                            on_restore_verified=observer)
+        self.assertTrue(ducker.begin(AUDIO_MODE_DUCK))
+        self.assertTrue(ducker.restore())
+        self.assertFalse(ducker.has_pending_restore)
+        self.assertIn("observation scheduling failed", messages[-1])
+        self.assertEqual(len(run.commands), 4)
+
+    def test_startup_recovery_also_preserves_observation_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "volume.json"
+            old = AudioDucker(controller=VolumeController(run=FakeRun(["80", ""])),
+                              state_path=state_path)
+            self.assertTrue(old.begin(AUDIO_MODE_MUTE))
+            observations = []
+            run = FakeRun(["", "80"])
+            new = AudioDucker(controller=VolumeController(run=run), state_path=state_path,
+                              on_restore_verified=observations.append)
+            self.assertTrue(new.restore_pending_state())
+            self.assertEqual((observations[0].original_volume, observations[0].target_volume), (80, 0))
+            self.assertFalse(state_path.exists())
 
 
 if __name__ == "__main__":

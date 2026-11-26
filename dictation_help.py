@@ -2,12 +2,13 @@
 
 
 DICTATION_SHORTCUTS_HELP_WIDTH = 720.0
-DICTATION_SHORTCUTS_HELP_HEIGHT = 136.0
+DICTATION_SHORTCUTS_HELP_HEIGHT = 172.0
 
 
 DICTATION_SHORTCUT_LINES = (
     "Right ⌘: hold to dictate; release to transcribe and paste.",
     "⇧ + Right ⌘: mixed English/Russian dictation.",
+    "Right ⌘ + V: copy and paste Last Dictation; keep it on the clipboard.",
     "Escape: cancel the current dictation without pasting.",
     "⌥ + Right ⌘: restart LWhis Dictation.",
 )

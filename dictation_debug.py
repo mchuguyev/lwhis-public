@@ -95,8 +95,11 @@ def dictation_rejection_reason(
     result, *, text, audio, sample_rate, allowed_languages,
     audio_preparation=None, transcript_cleanup=None,
 ):
-    filtered = result_after_segment_trim(
+    result = result_after_segment_trim(
         result, (transcript_cleanup or {}).get("trailing_segment"), text=text,
+    )
+    filtered = result_after_segment_trim(
+        result, (transcript_cleanup or {}).get("segment_filter"), text=text,
     )
     clean = str(text or "").strip()
     if not should_keep_text(clean):

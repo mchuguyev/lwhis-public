@@ -54,7 +54,8 @@ class DictationLanguageFallbackWiringTests(unittest.TestCase):
         source = (ROOT / "dictation_app.py").read_text()
 
         self.assertIn("segment_trim = trim_trailing_unsupported_segment(", source)
-        self.assertIn("tail_trim = trim_repeated_transcript_tail(segment_trim.text)", source)
+        self.assertIn("density_result = filter_unsupported_transcript_segments(", source)
+        self.assertIn("tail_trim = trim_repeated_transcript_tail(density_result.get(", source)
         self.assertIn("self._clean_transcribed_text(", source)
         self.assertIn('"trailing_segment"', source)
         self.assertIn("glossary_corrections", source)

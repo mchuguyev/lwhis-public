@@ -34,12 +34,14 @@ import asr_audio_filter as shim
 import lwhis_common.asr_audio_filter as common
 import menu_design
 
-endpoint, product, transport, source = sys.argv[1:]
+endpoint, product, transport, source, scenario = sys.argv[1:]
 assert Path(menu_design.__file__).resolve().parent == Path.cwd().resolve()
 assert shim.prepare_audio_for_asr is common.prepare_audio_for_asr
 audio = np.zeros(64000, dtype=np.float32)
 t = np.arange(32000, dtype=np.float32) / 16000.0
 audio[:32000] = np.sin(2 * np.pi * 440 * t) * 0.04
+if scenario == "density":
+    audio[-3200:] = np.sin(2 * np.pi * 440 * t[:3200]) * 0.04
 client = ASRClient(endpoint, transport_mode=transport, timeout=5)
 sent, raw_results = [], []
 
@@ -74,12 +76,17 @@ try:
             trim = shim.trim_trailing_unsupported_segment(result, audio=preparation.audio,
                                                           profile=shim.ASR_AUDIO_PROFILE_DICTATION)
             metadata = shim.trailing_transcript_segment_trim_metadata(trim)
+            cleaned_tail = shim.result_after_segment_trim(result, metadata, text=trim.text)
+            clean = shim.filter_unsupported_transcript_segments(
+                cleaned_tail, audio=preparation.audio,
+                profile=shim.ASR_AUDIO_PROFILE_DICTATION, density_only=True,
+            )
             decision = dictation_result_keep_decision(
-                result, text=trim.text, audio=preparation.audio, sample_rate=16000,
-                transcript_cleanup={"trailing_segment": metadata},
+                result, text=clean["text"], audio=preparation.audio, sample_rate=16000,
+                transcript_cleanup={"trailing_segment": metadata,
+                                    "segment_filter": clean.get("_segment_cleanup", {})},
             )
             assert decision.keep
-            clean = shim.result_after_segment_trim(result, metadata, text=trim.text)
     else:
         from live_audio_pipeline import LiveAudioPipeline, pcm16
         from live_transcriber import prepare_live_audio_for_asr
@@ -138,6 +145,13 @@ class CompatibilityBackend(FakeBackend):
         }
 
 
+class DensityCompatibilityBackend(CompatibilityBackend):
+    def transcribe(self, *args, **kwargs):
+        result = super().transcribe(*args, **kwargs)
+        result["segments"][-1].update(start=3.8, end=4.0, no_speech_prob=0.01, compression_ratio=1.0)
+        return result
+
+
 class ASRCrossProductCompatibilityTests(unittest.TestCase):
     def _live_root(self):
         configured = os.environ.get("LWHIS_LIVE_ROOT")
@@ -148,8 +162,8 @@ class ASRCrossProductCompatibilityTests(unittest.TestCase):
             self.skipTest("Companion Live source checkout is not available")
         return root
 
-    def _check_consumer(self, root, product, source):
-        backend = CompatibilityBackend()
+    def _check_consumer(self, root, product, source, *, scenario="silence"):
+        backend = DensityCompatibilityBackend() if scenario == "density" else CompatibilityBackend()
         python = root / "venv" / "bin" / "python"
         python = str(python) if python.is_file() else sys.executable
         env = dict(os.environ)
@@ -160,7 +174,7 @@ class ASRCrossProductCompatibilityTests(unittest.TestCase):
             for transport in ("binary", "json_base64"):
                 with self.subTest(product=product, source=source, transport=transport):
                     completed = subprocess.run(
-                        [python, "-c", CONSUMER_SCRIPT, endpoint, product, transport, source],
+                        [python, "-c", CONSUMER_SCRIPT, endpoint, product, transport, source, scenario],
                         cwd=root, env=env, capture_output=True, text=True, timeout=15,
                     )
                     self.assertEqual(completed.returncode, 0, completed.stderr)
@@ -191,3 +205,14 @@ class ASRCrossProductCompatibilityTests(unittest.TestCase):
 
     def test_live_offline_path_uses_current_shared_server(self):
         self._check_consumer(self._live_root(), "live", "offline")
+
+    def test_dictation_quality_path_removes_dense_weak_segment(self):
+        self._check_consumer(ROOT, "dictation", "dictation", scenario="density")
+
+    def test_live_streaming_and_refinement_remove_dense_weak_segment(self):
+        root = self._live_root()
+        for source in ("live", "local_agreement", "stabilizer"):
+            self._check_consumer(root, "live", source, scenario="density")
+
+    def test_live_offline_path_removes_dense_weak_segment(self):
+        self._check_consumer(self._live_root(), "live", "offline", scenario="density")

@@ -138,6 +138,9 @@ def dictation_result_keep_decision(
     result = result_after_segment_trim(
         result, (transcript_cleanup or {}).get("trailing_segment"), text=text,
     )
+    result = result_after_segment_trim(
+        result, (transcript_cleanup or {}).get("segment_filter"), text=text,
+    )
     if should_keep_asr_result(
         result,
         text=text,
