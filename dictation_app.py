@@ -1070,10 +1070,10 @@ class LWhisDictation(rumps.App):
         try:
             self._paste_last_hotkey = PasteLastEventTap(self._on_paste_last_hotkey, log=self._log)
             if self._paste_last_hotkey.start():
-                self._log("[hotkey] Right Command+V ready")
+                self._log("[hotkey] Left Command+Shift+V ready")
                 return
         except Exception as exc:
-            self._log(f"[hotkey] Right Command+V unavailable: {exc}")
+            self._log(f"[hotkey] Left Command+Shift+V unavailable: {exc}")
         self._report_dictation_issue(
             "Last Dictation shortcut unavailable",
             "Enable Accessibility for LWhis Dictation, then restart it. Copy Last Dictation remains available in the menu.",
@@ -1091,7 +1091,7 @@ class LWhisDictation(rumps.App):
             text = self._last_dictation_text
             if not text:
                 self._report_dictation_issue(
-                    "No Last Dictation", "Record a dictation before using Right Command+V.", show_hud=False,
+                    "No Last Dictation", "Record a dictation before using Left Command+Shift+V.", show_hud=False,
                 )
                 return
             self._paste_last_in_flight = True
@@ -1202,8 +1202,6 @@ class LWhisDictation(rumps.App):
             if key_code != RIGHT_COMMAND_KEY_CODE:
                 return
             cmd_held = bool(flags & command_mask)
-            if cmd_held and getattr(getattr(self, "_paste_last_hotkey", None), "command_consumed", False):
-                return
             if cmd_held and self._cmd_down_time is None:
                 replacing_processing = False
                 if self._processing or self._dictation_session.state == "processing":
@@ -1666,8 +1664,6 @@ class LWhisDictation(rumps.App):
 
     def _start_dictation_capture_if_ready(self):
         if self._shutdown_requested or self._processing or self._cmd_down_time is None:
-            return
-        if getattr(getattr(self, "_paste_last_hotkey", None), "command_consumed", False):
             return
         if self._dictation_capture_thread_active():
             return

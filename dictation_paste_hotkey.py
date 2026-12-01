@@ -1,32 +1,26 @@
-"""Consume Right Command+V before the foreground app sees an ordinary paste."""
+"""Consume Left Command+Shift+V before the foreground app handles the chord."""
 
 import ctypes
 
 
 KEY_DOWN = 10
 KEY_UP = 11
-FLAGS_CHANGED = 12
 V_KEY = 9
-RIGHT_COMMAND_KEY = 54
 COMMAND_FLAG = 1 << 20
+SHIFT_FLAG = 1 << 17
 RIGHT_COMMAND_FLAG = 0x10
 LEFT_COMMAND_FLAG = 0x08
-OTHER_MODIFIERS = (1 << 17) | (1 << 18) | (1 << 19)
+OTHER_MODIFIERS = (1 << 18) | (1 << 19)
 PASTE_LAST_EVENT_TAG = 0x4C574850
 TAP_DISABLED_EVENTS = (0xFFFFFFFE, 0xFFFFFFFF)
 
 
 class PasteLastChord:
     def __init__(self):
-        self.command_consumed = False
         self._v_down = False
 
     def handle(self, event_type, key_code, flags, *, repeat=False, tag=0):
         if tag == PASTE_LAST_EVENT_TAG:
-            return "pass"
-        if event_type == FLAGS_CHANGED:
-            if key_code == RIGHT_COMMAND_KEY and not flags & RIGHT_COMMAND_FLAG:
-                self.command_consumed = False
             return "pass"
         if key_code != V_KEY:
             return "pass"
@@ -39,9 +33,8 @@ class PasteLastChord:
             return "pass"
         if self._v_down:
             return "swallow"
-        if (not repeat and flags & COMMAND_FLAG and flags & RIGHT_COMMAND_FLAG
-                and not flags & (OTHER_MODIFIERS | LEFT_COMMAND_FLAG)):
-            self.command_consumed = True
+        if (not repeat and flags & COMMAND_FLAG and flags & LEFT_COMMAND_FLAG
+                and flags & SHIFT_FLAG and not flags & (OTHER_MODIFIERS | RIGHT_COMMAND_FLAG)):
             self._v_down = True
             return "trigger"
         return "pass"
@@ -58,10 +51,6 @@ class PasteLastEventTap:
         self._source = None
         self._loop = None
         self._callback = None
-
-    @property
-    def command_consumed(self):
-        return self.chord.command_consumed
 
     def start(self):
         if self._tap:
@@ -96,7 +85,7 @@ class PasteLastEventTap:
         self._cf.CFRelease.restype = None
         self._mode = ctypes.c_void_p.in_dll(self._cf, "kCFRunLoopCommonModes")
         self._callback = callback_type(self._handle_event)
-        mask = (1 << KEY_DOWN) | (1 << KEY_UP) | (1 << FLAGS_CHANGED)
+        mask = (1 << KEY_DOWN) | (1 << KEY_UP)
         self._tap = self._cg.CGEventTapCreate(1, 0, 0, mask, self._callback, None)
         if not self._tap:
             return False

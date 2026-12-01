@@ -31,10 +31,12 @@ The sibling `../lwhis-live` repository owns Live Transcriber.
 
 ## Last Dictation Paste Shortcut
 
-`dictation_paste_hotkey.py` consumes Right Command+V with an active macOS event
-tap, before the foreground app can paste the previous clipboard. Left Command+V
-and combinations with Shift, Option, or Control pass through. Accessibility
-permission is required. Help lists the shortcut; a failed tap appears in Last Issue.
+`dictation_paste_hotkey.py` consumes Left Command+Shift+V with an active macOS
+event tap, before the foreground app handles the chord. Either Shift key works.
+Command+V, Right Command+Shift+V, and combinations with Option or Control pass
+through. The paste chord does not use the Right Command recording trigger.
+Accessibility permission is required. Help lists the shortcut; a failed tap
+appears in Last Issue.
 
 The chord cancels the pending recording hold or active dictation, then dispatches
 clipboard work to a worker. It never waits for capture cleanup, audio, or HUD
@@ -43,6 +45,10 @@ Synthetic paste events are tagged to prevent recursion while V remains held.
 This explicit copy-and-paste keeps Last Dictation on the clipboard and invalidates
 any pending clipboard restoration. Ordinary dictation still restores the prior
 clipboard. Reusing Last Dictation does not increment the processed-request counter.
+
+The Shortcuts window is a lazily created, reusable native panel with action names,
+secondary hints, and separate keycaps. It is nonmodal and adds no work to capture,
+recognition, or paste. System fonts and semantic AppKit colors follow macOS appearance.
 
 ## Common Commands
 

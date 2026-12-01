@@ -6,8 +6,8 @@ import unittest
 from unittest.mock import Mock
 
 from dictation_paste_hotkey import (
-    COMMAND_FLAG, FLAGS_CHANGED, KEY_DOWN, KEY_UP, LEFT_COMMAND_FLAG,
-    PASTE_LAST_EVENT_TAG, RIGHT_COMMAND_FLAG, RIGHT_COMMAND_KEY,
+    COMMAND_FLAG, SHIFT_FLAG, KEY_DOWN, KEY_UP, LEFT_COMMAND_FLAG,
+    PASTE_LAST_EVENT_TAG, RIGHT_COMMAND_FLAG,
     TAP_DISABLED_EVENTS, V_KEY, PasteLastChord, PasteLastEventTap,
 )
 from dictation_session import DictationSessionController
@@ -16,13 +16,18 @@ from tests.test_dictation_session import app_method
 
 
 RIGHT_COMMAND = COMMAND_FLAG | RIGHT_COMMAND_FLAG
+PASTE_CHORD = COMMAND_FLAG | LEFT_COMMAND_FLAG | SHIFT_FLAG
 
 
 class PasteLastChordTests(unittest.TestCase):
-    def test_only_unmodified_right_command_v_triggers(self):
+    def test_only_left_command_shift_v_triggers_with_either_shift_key(self):
         for flags, expected in (
-            (RIGHT_COMMAND, "trigger"), (RIGHT_COMMAND | (1 << 16), "trigger"),
+            (PASTE_CHORD, "trigger"), (PASTE_CHORD | (1 << 16), "trigger"),
+            (PASTE_CHORD | 0x02, "trigger"), (PASTE_CHORD | 0x04, "trigger"),
             (COMMAND_FLAG | LEFT_COMMAND_FLAG, "pass"), (COMMAND_FLAG, "pass"),
+            (COMMAND_FLAG | SHIFT_FLAG, "pass"), (SHIFT_FLAG, "pass"),
+            (PASTE_CHORD | RIGHT_COMMAND_FLAG, "pass"),
+            (PASTE_CHORD | (1 << 18), "pass"), (PASTE_CHORD | (1 << 19), "pass"),
             (0, "pass"), (RIGHT_COMMAND | LEFT_COMMAND_FLAG, "pass"),
             (RIGHT_COMMAND | (1 << 17), "pass"), (RIGHT_COMMAND | (1 << 18), "pass"),
             (RIGHT_COMMAND | (1 << 19), "pass"),
@@ -30,41 +35,41 @@ class PasteLastChordTests(unittest.TestCase):
             with self.subTest(flags=flags):
                 chord = PasteLastChord()
                 self.assertEqual(chord.handle(KEY_DOWN, V_KEY, flags), expected)
-                self.assertEqual(chord.command_consumed, expected == "trigger")
 
     def test_repeat_and_release_never_leak_an_ordinary_paste(self):
         chord = PasteLastChord()
-        self.assertEqual(chord.handle(KEY_DOWN, V_KEY, RIGHT_COMMAND), "trigger")
-        self.assertEqual(chord.handle(KEY_DOWN, V_KEY, RIGHT_COMMAND, repeat=True), "swallow")
-        self.assertEqual(chord.handle(FLAGS_CHANGED, RIGHT_COMMAND_KEY, 0), "pass")
-        self.assertFalse(chord.command_consumed)
+        self.assertEqual(chord.handle(KEY_DOWN, V_KEY, PASTE_CHORD), "trigger")
+        self.assertEqual(chord.handle(KEY_DOWN, V_KEY, PASTE_CHORD, repeat=True), "swallow")
+        self.assertEqual(chord.handle(12, 55, 0), "pass")
         self.assertEqual(chord.handle(KEY_DOWN, V_KEY, 0, repeat=True), "swallow")
         self.assertEqual(chord.handle(KEY_UP, V_KEY, 0), "swallow")
         self.assertEqual(chord.handle(KEY_DOWN, V_KEY, 0), "pass")
         self.assertEqual(chord.handle(KEY_UP, V_KEY, 0), "pass")
 
-    def test_repeated_v_press_can_paste_again_without_restarting_capture(self):
+    def test_repeated_v_press_can_paste_again(self):
         chord = PasteLastChord()
         for _ in range(2):
-            self.assertEqual(chord.handle(KEY_DOWN, V_KEY, RIGHT_COMMAND), "trigger")
-            self.assertEqual(chord.handle(KEY_UP, V_KEY, RIGHT_COMMAND), "swallow")
-            self.assertTrue(chord.command_consumed)
-        chord.handle(FLAGS_CHANGED, RIGHT_COMMAND_KEY, 0)
-        self.assertFalse(chord.command_consumed)
+            self.assertEqual(chord.handle(KEY_DOWN, V_KEY, PASTE_CHORD), "trigger")
+            self.assertEqual(chord.handle(KEY_UP, V_KEY, PASTE_CHORD), "swallow")
 
     def test_tagged_synthetic_paste_passes_even_while_physical_v_is_down(self):
         chord = PasteLastChord()
-        chord.handle(KEY_DOWN, V_KEY, RIGHT_COMMAND)
+        chord.handle(KEY_DOWN, V_KEY, PASTE_CHORD)
         for event_type in (KEY_DOWN, KEY_UP):
             self.assertEqual(chord.handle(event_type, V_KEY, COMMAND_FLAG, tag=PASTE_LAST_EVENT_TAG), "pass")
-        self.assertTrue(chord.command_consumed)
         self.assertEqual(chord.handle(KEY_UP, V_KEY, 0), "swallow")
 
     def test_other_keys_and_initial_repeat_pass(self):
         chord = PasteLastChord()
-        self.assertEqual(chord.handle(KEY_DOWN, 0, RIGHT_COMMAND), "pass")
-        self.assertEqual(chord.handle(KEY_DOWN, V_KEY, RIGHT_COMMAND, repeat=True), "pass")
-        self.assertFalse(chord.command_consumed)
+        self.assertEqual(chord.handle(KEY_DOWN, 0, PASTE_CHORD), "pass")
+        self.assertEqual(chord.handle(KEY_DOWN, V_KEY, PASTE_CHORD, repeat=True), "pass")
+
+    def test_old_shortcut_and_recording_modifiers_pass_through(self):
+        chord = PasteLastChord()
+        for flags in (RIGHT_COMMAND, RIGHT_COMMAND | SHIFT_FLAG):
+            self.assertEqual(chord.handle(KEY_DOWN, V_KEY, flags), "pass")
+            self.assertEqual(chord.handle(KEY_UP, V_KEY, flags), "pass")
+            self.assertEqual(chord.handle(12, 54, flags), "pass")
 
     def test_native_callback_consumes_trigger_even_if_dispatch_fails(self):
         trigger = Mock(side_effect=RuntimeError("dispatch failed"))
@@ -73,7 +78,7 @@ class PasteLastChordTests(unittest.TestCase):
         fields = {9: V_KEY, 8: 0, 42: 0}
         tap._cg = SimpleNamespace(
             CGEventGetIntegerValueField=lambda event, field: fields[field],
-            CGEventGetFlags=lambda event: RIGHT_COMMAND,
+            CGEventGetFlags=lambda event: PASTE_CHORD,
         )
         self.assertIsNone(tap._handle_event(None, KEY_DOWN, 123, None))
         trigger.assert_called_once()
@@ -198,15 +203,6 @@ class PasteLastAppTests(unittest.TestCase):
         self.cue.assert_not_called()
         self.assertFalse(app._report_dictation_issue.call_args.kwargs["show_hud"])
 
-    def test_capture_timer_cannot_restart_recording_while_chord_consumes_command(self):
-        app = SimpleNamespace(
-            _shutdown_requested=False, _processing=False, _cmd_down_time=1.0,
-            _paste_last_hotkey=SimpleNamespace(command_consumed=True),
-            _dictation_capture_thread_active=Mock(),
-        )
-        app_method("_start_dictation_capture_if_ready")(app)
-        app._dictation_capture_thread_active.assert_not_called()
-
 
 @unittest.skipUnless(sys.platform == "darwin" and os.environ.get("LWHIS_NATIVE_UI_TESTS") == "1",
                      "native keyboard events: use the accessory launcher with LWHIS_NATIVE_UI_TESTS=1")
@@ -251,6 +247,9 @@ class NativePasteLastTests(unittest.TestCase):
             self.assertEqual(tap._handle_event(None, KEY_DOWN, event, None), event)
             trigger.assert_not_called()
             cg.CGEventSetFlags(event, RIGHT_COMMAND)
+            self.assertEqual(tap._handle_event(None, KEY_DOWN, event, None), event)
+            trigger.assert_not_called()
+            cg.CGEventSetFlags(event, PASTE_CHORD)
             self.assertIsNone(tap._handle_event(None, KEY_DOWN, event, None))
             trigger.assert_called_once()
             cg.CGEventSetIntegerValueField(event, 42, PASTE_LAST_EVENT_TAG)
