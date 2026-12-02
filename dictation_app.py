@@ -73,6 +73,7 @@ from dictation_debug import (
 )
 from dictation_clipboard import copied_dictation_notification_message
 from last_dictation import LastDictationStore
+from dictation_history import DictationHistoryStore, history_item_title
 from dictation_feedback import (
     DictationFeedback,
     hud_clamped_processing_seconds,
@@ -117,6 +118,7 @@ from dictation_quality import (
     DICTATION_SHORT_FAST_QUALITY_FALLBACK_MIN_AUDIO_SECONDS,
     DICTATION_TRANSCRIBE_PROFILE_QUALITY,
     dictation_empty_quality_recovery_options,
+    dictation_repetition_recovery_options,
     dictation_model_label,
     dictation_decode_label,
     dictation_result_keep_decision,
@@ -126,6 +128,7 @@ from dictation_quality import (
     normalize_dictation_model_key,
     prepare_dictation_audio_for_asr,
     should_run_empty_quality_recovery,
+    should_run_repetition_quality_recovery,
     should_run_short_fast_quality_fallback,
 )
 from dictation_restart import (
@@ -294,6 +297,13 @@ class LWhisDictation(rumps.App):
         )
         self._recent_dictation_store = RecentDictationStore(log=self._log)
         self._last_dictation_text = self._last_dictation_store.load_text()
+        self._dictation_history = DictationHistoryStore(
+            log=self._log,
+            on_error=lambda detail: self._report_dictation_issue(
+                "Dictation history not saved", detail, show_hud=False,
+            ),
+        )
+        self._dictation_history.seed_existing(self._last_dictation_text)
         self._hud_processing_estimate_scale = self._current_processing_estimate_scale()
         self._hud_rewarm_extra_seconds = DICTATION_REWARM_EXTRA_DEFAULT_SECONDS
         self._dictation_warmup_started_at = None
@@ -737,6 +747,7 @@ class LWhisDictation(rumps.App):
         items = [
             self._copy_last_item,
             self._processed_requests_item,
+            self._make_history_menu(),
             None,
             self._make_dictation_menu(input_devices, devices),
             rumps.MenuItem("⌨️ Shortcuts", callback=self._on_shortcuts_help),
@@ -754,6 +765,38 @@ class LWhisDictation(rumps.App):
             else:
                 menu.add(child)
         return menu
+
+    def _make_history_menu(self):
+        self._history_menu = self._make_submenu("Last Dictations", [rumps.MenuItem("No saved dictations")])
+        self._displayed_history = None
+        self._refresh_history_menu()
+        return self._history_menu
+
+    def _refresh_history_menu(self):
+        entries = self._dictation_history.snapshot()
+        if entries == self._displayed_history:
+            return
+        self._history_menu.clear()
+        if entries:
+            hint = rumps.MenuItem("Click a dictation to copy")
+            hint._menuitem.setEnabled_(False)
+            self._history_menu.add(hint)
+            self._history_menu.add(rumps.separator)
+            for position, entry in enumerate(entries, 1):
+                item = rumps.MenuItem(
+                    history_item_title(entry, position),
+                    callback=lambda _, text=entry.text: self._copy_dictation_text(text),
+                )
+                item._menuitem.setToolTip_(entry.text[:600])
+                self._history_menu.add(item)
+        self._history_menu._menuitem.setEnabled_(bool(entries))
+        self._displayed_history = entries
+
+    def _remember_dictation(self, text):
+        try:
+            self._dictation_history.append(text)
+        except Exception as exc:
+            self._report_dictation_issue("Dictation history not saved", str(exc), show_hud=False)
 
     def _make_input_submenu(self, title, input_devices, selected_index, callback):
         children = []
@@ -937,6 +980,7 @@ class LWhisDictation(rumps.App):
     def _poll_feedback_state(self):
         self._refresh_readiness_menu()
         self._refresh_issue_menu()
+        self._refresh_history_menu()
         if self._processed_requests_total != self._processed_requests_displayed:
             self._processed_requests_item.title = self._processed_requests_title()
             self._processed_requests_displayed = self._processed_requests_total
@@ -1052,15 +1096,18 @@ class LWhisDictation(rumps.App):
             self._log(f"[dictation] shortcuts help unavailable: {exc}")
 
     def _on_copy_last_dictation(self, _):
-        if not self._last_dictation_text:
+        self._copy_dictation_text(self._last_dictation_text)
+
+    def _copy_dictation_text(self, text):
+        if not text:
             return
-        if copy_text_to_clipboard(self._last_dictation_text, log=self._log):
+        if copy_text_to_clipboard(text, log=self._log):
             play_audio_cue_async(AUDIO_CUE_TEXT_PASTED)
             try:
                 rumps.notification(
                     self._app_mode.app_name,
                     "Dictation copied",
-                    copied_dictation_notification_message(self._last_dictation_text),
+                    copied_dictation_notification_message(text),
                     sound=False,
                 )
             except Exception:
@@ -1428,6 +1475,8 @@ class LWhisDictation(rumps.App):
                 self._restore_audio_duck()
                 if not self._last_dictation_store.flush(timeout_seconds=3.0):
                     raise RuntimeError("Last Dictation is still saving; retry shutdown")
+                if not self._dictation_history.flush(timeout_seconds=3.0):
+                    raise RuntimeError("Dictation history is still saving; retry shutdown")
                 if not self._recent_dictation_store.flush(timeout_seconds=1.0):
                     self._log("[dictation] recent diagnostic save still pending at shutdown")
             except Exception as exc:
@@ -2422,7 +2471,8 @@ class LWhisDictation(rumps.App):
                 initial_prompt = self._current_initial_prompt(language_mode=language_mode)
 
                 def run_dictation_asr(*, profile, language_override=None, without_prompt=False,
-                                      recover_empty_quality=False, second_attempt=False):
+                                      recover_empty_quality=False, recover_repetition=False,
+                                      second_attempt=False):
                     if not self._dictation_session.is_current(session_token):
                         raise RuntimeError("session cancelled")
                     request_prompt = None if without_prompt else initial_prompt
@@ -2448,6 +2498,12 @@ class LWhisDictation(rumps.App):
                         request = replace(
                             request,
                             options=dictation_empty_quality_recovery_options(request.options),
+                        )
+                    elif recover_repetition:
+                        request_kwargs = dictation_repetition_recovery_options(request_kwargs)
+                        request = replace(
+                            request,
+                            options=dictation_repetition_recovery_options(request.options),
                         )
                     request = replace(request, request_id=uuid.uuid4().hex)
                     active = (session_token, request.request_id)
@@ -2579,6 +2635,13 @@ class LWhisDictation(rumps.App):
                         active_seconds=audio_metrics["speech_activity_seconds"],
                     ):
                         fallback_reason = "empty_quality"
+                    elif should_run_repetition_quality_recovery(
+                        transcription_profile, result, text=text,
+                        transcript_cleanup=transcript_cleanup,
+                        audio_duration_seconds=audio_metrics["audio_duration_seconds"],
+                        active_seconds=audio_metrics["speech_activity_seconds"],
+                    ):
+                        fallback_reason = "repetition_quality"
                     elif transcription_profile != DICTATION_TRANSCRIBE_PROFILE_QUALITY:
                         if should_run_short_fast_quality_fallback(
                             transcription_profile,
@@ -2595,7 +2658,7 @@ class LWhisDictation(rumps.App):
                     if fallback_reason:
                         retry_without_prompt = (
                             transcription_profile != DICTATION_TRANSCRIBE_PROFILE_QUALITY
-                            or fallback_reason == "empty_quality"
+                            or fallback_reason in {"empty_quality", "repetition_quality"}
                         )
                         fallback_metadata["prompt_removed"] = retry_without_prompt and bool(initial_prompt)
                         if not complete_processing_hud:
@@ -2613,9 +2676,9 @@ class LWhisDictation(rumps.App):
                                 f"profile={transcription_profile} "
                                 f"fallback_profile={fallback_profile}"
                             )
-                        elif fallback_reason == "empty_quality":
+                        elif fallback_reason in {"empty_quality", "repetition_quality"}:
                             self._log(
-                                "[dictation] empty quality fallback starting "
+                                f"[dictation] {fallback_reason} fallback starting "
                                 f"audio_duration={audio_metrics['audio_duration_seconds']:.2f}s "
                                 f"active={audio_metrics['speech_activity_seconds']:.2f}s"
                             )
@@ -2640,6 +2703,7 @@ class LWhisDictation(rumps.App):
                             language_override=fallback_language,
                             without_prompt=retry_without_prompt,
                             recover_empty_quality=fallback_reason == "empty_quality",
+                            recover_repetition=fallback_reason == "repetition_quality",
                             second_attempt=True,
                         )
                         recent["fallback"] = {
@@ -2702,9 +2766,9 @@ class LWhisDictation(rumps.App):
                                     "[dictation] language fallback inserted "
                                     f"chars={len(text)}"
                                 )
-                            elif kept and fallback_reason == "empty_quality":
+                            elif kept and fallback_reason in {"empty_quality", "repetition_quality"}:
                                 self._log(
-                                    "[dictation] empty quality fallback inserted "
+                                    f"[dictation] {fallback_reason} fallback inserted "
                                     f"chars={len(text)}"
                                 )
                             elif kept:
@@ -2717,8 +2781,8 @@ class LWhisDictation(rumps.App):
                             text = fallback_text
                             if fallback_reason == "language":
                                 self._log("[dictation] language fallback dropped result")
-                            elif fallback_reason == "empty_quality":
-                                self._log("[dictation] empty quality fallback dropped result")
+                            elif fallback_reason in {"empty_quality", "repetition_quality"}:
+                                self._log(f"[dictation] {fallback_reason} fallback dropped result")
                             else:
                                 self._log(
                                     "[dictation] short fast quality fallback dropped result"
@@ -3036,10 +3100,13 @@ class LWhisDictation(rumps.App):
 
         def insert():
             nonlocal inserted
-            inserted = bool(self._insert(text))
-            self._dictation_feedback.hide_processing(
-                respect_second_attempt_minimum=True,
-            )
+            try:
+                inserted = bool(self._insert(text))
+                self._dictation_feedback.hide_processing(
+                    respect_second_attempt_minimum=True,
+                )
+            finally:
+                self._remember_dictation(text)
 
         current = self._dictation_session.run_if_current(session_token, insert)
         return current and inserted

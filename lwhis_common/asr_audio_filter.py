@@ -1,6 +1,7 @@
 """Shared ASR audio and result filtering helpers."""
 
 import re
+import zlib
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -49,6 +50,8 @@ __all__ = (
     "audio_peak",
     "audio_rms",
     "has_sufficient_speech_activity",
+    "has_pathological_compression",
+    "has_pathological_repetition",
     "is_low_confidence_audio",
     "is_silent_audio",
     "is_standalone_subtitle_artifact",
@@ -890,7 +893,7 @@ def _segment_speech_activity_status(
     return "weak"
 
 
-def _segment_has_excessive_density(segments, index, audio_duration):
+def _segment_has_reliable_timing(segments, index, audio_duration):
     segment = segments[index] or {}
     start = _safe_float(segment.get("start"))
     end = _safe_float(segment.get("end"))
@@ -898,11 +901,6 @@ def _segment_has_excessive_density(segments, index, audio_duration):
             or start < 0.0 or end <= start or audio_duration is None
             or not np.isfinite(audio_duration) or end > audio_duration):
         return False
-    words = transcript_word_count(str(segment.get("text") or ""))
-    # A short word can legitimately have a very narrow alignment interval.
-    if words < 2 or words <= (end - start) * MAX_TRANSCRIPT_WORDS_PER_TOTAL_SECOND + 1e-6:
-        return False
-
     # Density cannot establish a hallucination when the alignment contradicts
     # neighboring segments or its own word timestamps.
     for neighbor_index, is_previous in ((index - 1, True), (index + 1, False)):
@@ -930,6 +928,19 @@ def _segment_has_excessive_density(segments, index, audio_duration):
             return False
         previous_end = word_end
     return True
+
+
+def _segment_has_excessive_density(segments, index, audio_duration):
+    segment = segments[index] or {}
+    start = _safe_float(segment.get("start"))
+    end = _safe_float(segment.get("end"))
+    if start is None or end is None or end <= start:
+        return False
+    words = transcript_word_count(str(segment.get("text") or ""))
+    # A short word can legitimately have a very narrow alignment interval.
+    if words < 2 or words <= (end - start) * MAX_TRANSCRIPT_WORDS_PER_TOTAL_SECOND + 1e-6:
+        return False
+    return _segment_has_reliable_timing(segments, index, audio_duration)
 
 
 def trim_trailing_unsupported_segment(
@@ -1010,8 +1021,8 @@ def filter_unsupported_transcript_segments(
 ):
     """Remove silent or weak, overly dense segments with unambiguous text mapping.
 
-    Density-only callers retain their existing silence policy and avoid audio
-    scans for ordinary segments. The input result and its metadata stay intact.
+    Density-only callers also inspect confirmed compression suspects, but avoid
+    extra audio scans for ordinary segments. The input metadata stays intact.
     """
     result = result or {}
     if audio is None:
@@ -1020,11 +1031,14 @@ def filter_unsupported_transcript_segments(
     audio_duration = _audio_duration_seconds(audio, sample_rate)
     removed = set()
     density_removed = []
+    compression_removed = []
+    compression_suspects = _pathological_compression_indices(segments)
     for index, segment in enumerate(segments):
         if not str((segment or {}).get("text", "")).strip():
             continue
         dense = _segment_has_excessive_density(segments, index, audio_duration)
-        if density_only and not dense:
+        compressed = index in compression_suspects
+        if density_only and not dense and not compressed:
             continue
         status = _segment_speech_activity_status(
             segment, audio, sample_rate=sample_rate, profile=profile,
@@ -1032,6 +1046,11 @@ def filter_unsupported_transcript_segments(
         if dense and status in {"weak", "unsupported"}:
             removed.add(index)
             density_removed.append(index)
+        elif compressed and status == "unsupported" and _segment_has_reliable_timing(
+            segments, index, audio_duration,
+        ):
+            removed.add(index)
+            compression_removed.append(index)
         elif not density_only and status == "unsupported":
             removed.add(index)
     if not removed:
@@ -1062,17 +1081,60 @@ def filter_unsupported_transcript_segments(
         "trimmed": True,
         "removed_segment_indices": sorted(removed),
         "density_removed_segment_indices": density_removed,
-        "reason": "excessive_segment_density" if density_only else "unsupported_audio",
+        "compression_removed_segment_indices": compression_removed,
+        "reason": (
+            "unsupported_compressed_segment" if compression_removed and not density_removed
+            else "excessive_segment_density" if density_only else "unsupported_audio"
+        ),
     }
     return clean
 
 
-def _has_pathological_compression(segments):
-    for segment in segments:
-        compression_ratio = _safe_float((segment or {}).get("compression_ratio"))
-        if compression_ratio is not None and compression_ratio >= MAX_ASR_COMPRESSION_RATIO:
-            return True
-    return False
+def _pathological_compression_indices(segments):
+    suspects = {
+        index for index, segment in enumerate(segments)
+        if (_safe_float((segment or {}).get("compression_ratio")) or 0.0)
+        >= MAX_ASR_COMPRESSION_RATIO
+    }
+    if not suspects:
+        return set()
+    # Whisper copies a decoder-window score onto every segment, before word
+    # alignment can discard text. Recheck the retained window, not each small
+    # segment: repetition can span several otherwise innocent fragments.
+    groups = []
+    for index, segment in enumerate(segments):
+        seek = _safe_float((segment or {}).get("seek"))
+        if seek is None or not np.isfinite(seek) or seek < 0:
+            # Without a window identity, preserve the existing conservative gate.
+            groups.append((None, [index]))
+        elif groups and groups[-1][0] == seek:
+            groups[-1][1].append(index)
+        else:
+            groups.append((seek, [index]))
+    rejected = set()
+    for seek, indices in groups:
+        if not suspects.intersection(indices):
+            continue
+        if seek is None:
+            rejected.update(suspects.intersection(indices))
+            continue
+        text = " ".join(str((segments[index] or {}).get("text") or "").strip()
+                        for index in indices).strip()
+        encoded = text.encode("utf-8")
+        if encoded and len(encoded) / len(zlib.compress(encoded)) >= MAX_ASR_COMPRESSION_RATIO:
+            rejected.update(indices)
+    return rejected
+
+
+def has_pathological_compression(segments):
+    return bool(_pathological_compression_indices(segments))
+
+
+def has_pathological_repetition(result, *, text=None):
+    result = result or {}
+    return has_pathological_compression(result.get("segments") or []) or _has_pathological_repeated_tail(
+        str(text if text is not None else result.get("text") or ""),
+    )
 
 
 def _has_pathological_repeated_tail(text):
@@ -1125,7 +1187,7 @@ def should_keep_result(
         if str(segment.get("text", "")).strip()
     ]
     if text_segments:
-        if _has_pathological_compression(text_segments):
+        if has_pathological_compression(text_segments):
             return False
         audio_duration = _audio_duration_seconds(audio, sample_rate)
         if any(_segment_exceeds_audio_duration(segment, audio_duration) for segment in text_segments):

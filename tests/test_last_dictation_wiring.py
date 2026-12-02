@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 from tests import test_dictation_session
 from tests.test_dictation_session import app_method
+from dictation_history import history_item_title
 
 
 class LastDictationWiringTests(unittest.TestCase):
@@ -16,13 +17,15 @@ class LastDictationWiringTests(unittest.TestCase):
             _last_dictation_text="Recognized words.", _log=Mock(),
             _app_mode=SimpleNamespace(app_name="LWhis Dictation"),
         )
-        copy_last = app_method("_on_copy_last_dictation", {
+        scope = {
             "copy_text_to_clipboard": clipboard,
             "play_audio_cue_async": cue,
             "AUDIO_CUE_TEXT_PASTED": "text_pasted",
             "rumps": SimpleNamespace(notification=notification),
             "copied_dictation_notification_message": lambda text: f"Copied text:\n{text}",
-        })
+        }
+        app._copy_dictation_text = MethodType(app_method("_copy_dictation_text", scope), app)
+        copy_last = app_method("_on_copy_last_dictation")
 
         copy_last(app, None)
         clipboard.assert_called_once_with("Recognized words.", log=app._log)
@@ -136,6 +139,9 @@ class MenuItem:
     def setEnabled_(self, enabled):
         self.enabled = bool(enabled)
 
+    def setToolTip_(self, text):
+        self.tooltip = text
+
 
 class DictationMenuLayoutTests(unittest.TestCase):
     def make_app(self, text):
@@ -143,6 +149,7 @@ class DictationMenuLayoutTests(unittest.TestCase):
             "rumps": SimpleNamespace(MenuItem=MenuItem, separator=None),
             "AUDIO_MODES": ["duck"], "AUDIO_MODE_LABELS": {"duck": "Duck"},
             "dictation_model_label": lambda _: "Turbo", "DICTATION_MODEL_CHOICES": ["turbo"],
+            "history_item_title": history_item_title,
         }
         app = SimpleNamespace(
             _last_dictation_text=text, _dictation_input_name=lambda _: "Default",
@@ -150,6 +157,7 @@ class DictationMenuLayoutTests(unittest.TestCase):
             _audio_mode="duck", _dictation_input_index=None, _dictation_model_key="turbo",
             _dictation_debug_capture=False,
             _last_issue=None,
+            _dictation_history=SimpleNamespace(snapshot=lambda: ()),
             _recording=False, _processing=False, _shutdown_requested=False,
             _last_dictation_store=SimpleNamespace(path=SimpleNamespace(is_file=lambda: False)),
             _make_readiness_menu=lambda: MenuItem("Readiness"), _refresh_readiness_menu=Mock(),
@@ -162,6 +170,7 @@ class DictationMenuLayoutTests(unittest.TestCase):
         app._on_retry_last_dictation = Mock()
         for name in ("_processed_requests_title", "_make_menu_items", "_make_submenu", "_make_dictation_menu",
                      "_make_model_submenu", "_make_input_submenu", "_make_issue_menu", "_refresh_issue_menu",
+                     "_make_history_menu", "_refresh_history_menu",
                      "_refresh_retry_last_item"):
             setattr(app, name, MethodType(app_method(name, scope), app))
         return app
@@ -174,9 +183,10 @@ class DictationMenuLayoutTests(unittest.TestCase):
         self.assertIs(items[index + 1], app._processed_requests_item)
         self.assertEqual(items[index + 1].title, "Dictations pasted: 2,275")
         self.assertFalse(items[index + 1].enabled)
-        self.assertIsNone(items[index + 2])
-        self.assertTrue(items[index + 3].title.endswith("Settings"))
-        self.assertTrue(any("Model:" in item.title for item in items[index + 3].children if item))
+        self.assertEqual(items[index + 2].title, "Last Dictations")
+        self.assertIsNone(items[index + 3])
+        self.assertTrue(items[index + 4].title.endswith("Settings"))
+        self.assertTrue(any("Model:" in item.title for item in items[index + 4].children if item))
         self.assertIs(app._copy_last_item.callback, app._on_copy_last_dictation)
 
     def test_processed_request_count_updates_without_rebuilding_menu(self):

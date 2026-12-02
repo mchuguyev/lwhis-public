@@ -86,6 +86,11 @@ restart. The disabled line below it counts dictations that posted a paste
 shortcut, including short and long recordings. It starts at zero on a new
 installation and survives restarts. Older installations retain their historical
 sample count as a starting value, which may omit earlier dictations.
+**Last Dictations** lists the ten most recent accepted texts, newest first, with
+timestamps and previews. Click an entry to copy its full text without pasting.
+History survives restarts, includes text when automatic paste fails, and removes
+the oldest entry when an eleventh dictation arrives. Silence and rejected results
+do not replace history. The submenu is disabled until there is text to copy.
 **Settings** contains the input, model, audio, and diagnostic controls.
 You can change the focused text field while recognition is running; insertion
 uses the field active when the text is ready. Longer dictations retain the
@@ -154,8 +159,13 @@ leave it unchanged. Saving runs in the background after the paste attempt.
 record and keeps five recent completed recordings under
 `Last Dictation/Recent Recordings/`. It is off by default. These local files
 include audio, ASR responses, and rejection reasons; the oldest is removed
-as each new recording is saved. The menu still exposes only one Last Dictation
-for retry and copying.
+as each new recording is saved. Audio retry still uses only the latest recording.
+
+The ten-entry text history is stored separately in `Last Dictation/history.json`.
+It contains no audio and works with diagnostic recording disabled. On first use,
+it imports accepted texts still available in local diagnostic records and the
+current Last Dictation. History updates in memory after the paste attempt, then
+saves atomically in the background; reading the menu never reads files.
 
 No cloud ASR service is used by this app.
 

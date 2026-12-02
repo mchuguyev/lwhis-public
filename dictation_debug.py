@@ -17,13 +17,13 @@ from audio_capture import downmix_to_mono, float32_to_int16_pcm
 from app_paths import dictation_debug_dir, dictation_settings_dir
 from asr_audio_filter import (
     ASR_AUDIO_PROFILE_DICTATION,
-    MAX_ASR_COMPRESSION_RATIO,
     MAX_ASR_SEGMENT_END_OVERRUN_SECONDS,
     MAX_TRANSCRIPT_WORDS_PER_ACTIVE_SECOND,
     MAX_TRANSCRIPT_WORDS_PER_TOTAL_SECOND,
     NO_SPEECH_REJECT_THRESHOLD,
     REPEATED_TRANSCRIPT_TAIL_MIN_REPEATS,
     audio_rms,
+    has_pathological_compression,
     is_low_confidence_audio,
     result_after_segment_trim,
     should_keep_text,
@@ -115,13 +115,9 @@ def dictation_rejection_reason(
         segment for segment in filtered.get("segments") or []
         if str(segment.get("text") or "").strip()
     ]
+    if has_pathological_compression(segments):
+        return "high_compression_ratio"
     for segment in segments:
-        try:
-            compression = float(segment.get("compression_ratio"))
-        except (TypeError, ValueError):
-            compression = None
-        if compression is not None and compression >= MAX_ASR_COMPRESSION_RATIO:
-            return "high_compression_ratio"
         try:
             end = float(segment.get("end"))
         except (TypeError, ValueError):

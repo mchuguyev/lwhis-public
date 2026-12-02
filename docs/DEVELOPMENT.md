@@ -50,6 +50,18 @@ The Shortcuts window is a lazily created, reusable native panel with action name
 secondary hints, and separate keycaps. It is nonmodal and adds no work to capture,
 recognition, or paste. System fonts and semantic AppKit colors follow macOS appearance.
 
+## Last Dictations Text History
+
+`dictation_history.py` keeps ten accepted texts in insertion order and exposes an
+immutable newest-first snapshot for the Last Dictations menu. Each asynchronous
+write contains the entire bounded queue, so coalescing writes cannot drop entries
+added during an earlier save. Publication uses an atomic replacement with private
+file permissions. Capture, ASR, and paste never wait for history I/O; enqueue only
+after posting the paste and requesting HUD dismissal. Accepted text is retained
+even when paste fails. Silence, rejection, cancellation before insertion, and
+copying an existing item do not add history entries. Graceful shutdown flushes
+pending history outside the dictation path. Legacy import runs once at startup.
+
 ## Common Commands
 
 ```bash
@@ -99,6 +111,33 @@ Live reuses its existing per-segment acoustic pass for both checks. Cleanup keep
 text and retained metadata aligned without mutating the raw ASR result; Dictation
 debug bundles store both cleanup steps. No extra inference or HUD wait is added.
 Run both product suites and benchmark cleanup latency before changing this rule.
+
+## Compression Scores and Recovery
+
+Whisper's `compression_ratio` describes a whole decoder window, before alignment
+can remove text, and is copied onto its segments. A high score is rechecked using
+the retained text of consecutive segments with the same finite, nonnegative
+`seek`. Checking a whole window still catches loops split across segments. Raw
+metadata stays unchanged for diagnostics. Missing window identity keeps the
+conservative metadata gate; language, acoustic, density, and timing checks remain.
+
+Confirmed compression suspects also qualify for local acoustic inspection in
+Dictation's otherwise density-only cleanup. Removal requires silence, reliable
+timestamps, and exact segment-to-transcript mapping. Uncertain words are kept for
+the result gate rather than silently deleted. Live uses the same common filter.
+
+Only Dictation adds one recovery pass for a rejected, nonempty quality result
+with unresolved compression/repetition, at least five seconds of audio, and one
+second of acoustic activity. It removes the prompt and previous-text conditioning,
+retaining Beam 3, word timestamps, and the normal no-speech threshold. Accepted
+text never triggers a retry. Recovery uses the existing queue/Second Attempt HUD
+and pastes before hiding it. Live retains its existing refinement/recovery policy.
+
+Ordinary results add no ASR pass or acoustic scan. High-score results need a small
+text-compression check; unresolved failures can cost one full additional decode.
+Both product suites cover the common rule; Dictation tests cover the retry bound,
+decode options, and paste-before-HUD ordering. Never add production recordings or
+their transcripts to fixtures or public snapshots.
 
 ## Runtime State
 

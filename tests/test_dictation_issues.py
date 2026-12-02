@@ -26,6 +26,7 @@ class DictationIssueTests(unittest.TestCase):
         app._processed_requests_item = Mock()
         app._dictation_feedback.show_error = Mock()
         app._refresh_readiness_menu = Mock()
+        app._refresh_history_menu = Mock()
         app._issue_menu = MenuItem("Last Issue")
         app._displayed_issue = None
         app._on_copy_issue_details = Mock()

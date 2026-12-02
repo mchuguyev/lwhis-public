@@ -10,7 +10,7 @@ from asr_result_filter import (
     should_keep_result as should_keep_asr_result,
     result_after_segment_trim,
 )
-from asr_audio_filter import prepare_audio_for_asr, trim_to_speech_activity
+from asr_audio_filter import has_pathological_repetition, prepare_audio_for_asr, trim_to_speech_activity
 from dictation_language import DICTATION_LANGUAGE_ENGLISH, dictation_asr_language
 from live_decode import (
     LIVE_DECODE_BEAM_3,
@@ -36,6 +36,8 @@ DICTATION_SHORT_FAST_QUALITY_FALLBACK_MIN_AUDIO_SECONDS = 0.25
 DICTATION_EMPTY_QUALITY_RECOVERY_MIN_AUDIO_SECONDS = 5.0
 DICTATION_EMPTY_QUALITY_RECOVERY_MIN_ACTIVE_SECONDS = 1.0
 DICTATION_EMPTY_QUALITY_RECOVERY_NO_SPEECH_THRESHOLD = 0.90
+DICTATION_REPETITION_RECOVERY_MIN_AUDIO_SECONDS = 5.0
+DICTATION_REPETITION_RECOVERY_MIN_ACTIVE_SECONDS = 1.0
 
 
 @dataclass(frozen=True)
@@ -123,6 +125,38 @@ def dictation_empty_quality_recovery_options(options):
     })
     recovered.pop("hallucination_silence_threshold", None)
     return recovered
+
+
+def should_run_repetition_quality_recovery(
+    profile, result, *, text, transcript_cleanup, audio_duration_seconds, active_seconds,
+):
+    """One retry for rejected, nonempty long speech, never for accepted text."""
+    if normalize_dictation_transcribe_profile(profile) != DICTATION_TRANSCRIBE_PROFILE_QUALITY:
+        return False
+    if not str(text or "").strip():
+        return False
+    try:
+        duration, activity = float(audio_duration_seconds), float(active_seconds)
+    except (TypeError, ValueError):
+        return False
+    if not (
+        math.isfinite(duration) and math.isfinite(activity)
+        and duration >= DICTATION_REPETITION_RECOVERY_MIN_AUDIO_SECONDS
+        and activity >= DICTATION_REPETITION_RECOVERY_MIN_ACTIVE_SECONDS
+    ):
+        return False
+    retained = result_after_segment_trim(
+        result, (transcript_cleanup or {}).get("trailing_segment"), text=text,
+    )
+    retained = result_after_segment_trim(
+        retained, (transcript_cleanup or {}).get("segment_filter"), text=text,
+    )
+    return has_pathological_repetition(retained, text=text)
+
+
+def dictation_repetition_recovery_options(options):
+    # Keep alignment and acoustic safeguards; only remove decoder text history.
+    return {**options, "condition_on_previous_text": False}
 
 
 def dictation_result_keep_decision(

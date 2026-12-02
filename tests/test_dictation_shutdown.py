@@ -138,6 +138,7 @@ class DictationShutdownTests(unittest.TestCase):
             _dictation_feedback=Mock(), _dictation_thread=None, _log=Mock(),
             _report_dictation_issue=Mock(),
             _last_dictation_store=SimpleNamespace(flush=Mock(return_value=True)),
+            _dictation_history=SimpleNamespace(flush=Mock(return_value=True)),
             _recent_dictation_store=SimpleNamespace(flush=Mock(return_value=True)),
             _active_dictation_capture_worker=lambda: worker,
             _finish_active_dictation_capture_worker_async=Mock(),
@@ -259,6 +260,18 @@ class DictationShutdownTests(unittest.TestCase):
             "recent diagnostic save still pending" in call.args[0]
             for call in app._log.call_args_list
         ))
+
+    def test_quit_flushes_text_history_and_waits_if_save_is_pending(self):
+        app = self.make_app()
+        app._dictation_history.flush.return_value = False
+        app._on_quit(None)
+        self.complete_shutdown(app)
+        app._dictation_history.flush.assert_called_once_with(timeout_seconds=3.0)
+        self.assertNotIn("quit", self.events)
+        self.assertFalse(app._shutdown_requested)
+        app._report_dictation_issue.assert_called_once_with(
+            "Could not exit", "Dictation history is still saving; retry shutdown",
+        )
 
 
 if __name__ == "__main__":

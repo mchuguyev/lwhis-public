@@ -69,6 +69,8 @@ class DictationSessionTests(unittest.TestCase):
         }
         self.assertIn("should_run_empty_quality_recovery", imported)
         self.assertIn("dictation_empty_quality_recovery_options", imported)
+        self.assertIn("should_run_repetition_quality_recovery", imported)
+        self.assertIn("dictation_repetition_recovery_options", imported)
 
     def short_app(self, decode):
         app, namespace = self._processing_app(decode)
@@ -774,6 +776,7 @@ class DictationSessionTests(unittest.TestCase):
             _current_rewarm_estimate=lambda: SimpleNamespace(extra_seconds=0.0, reason="warm"),
             _current_initial_prompt=lambda **kwargs: None, _mark_asr_activity_completed=Mock(),
             _clean_transcribed_text=lambda text, **kwargs: (text, (), {}), _insert=Mock(),
+            _remember_dictation=Mock(),
             _save_last_dictation=Mock(), _save_recent_dictation=Mock(),
             _processed_requests_total=0, _save_settings=Mock(),
             _update_processing_estimate_scale=Mock(),
